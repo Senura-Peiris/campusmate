@@ -31,6 +31,12 @@ function HomePage() {
   const navigate = useNavigate();
 
   const [student, setStudent] = useState(null);
+  const [semesters, setSemesters] = useState([]);
+
+
+  // IMPORTANT: Programme subjects state
+  const [programmeSubjects, setProgrammeSubjects] = useState([]);
+  
   // Subject and module search
   const [programmeSubjectSearch, setProgrammeSubjectSearch] = useState("");
   const [subjectModuleSearch, setSubjectModuleSearch] = useState("");
