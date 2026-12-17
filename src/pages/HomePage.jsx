@@ -36,7 +36,7 @@ function HomePage() {
 
   // IMPORTANT: Programme subjects state
   const [programmeSubjects, setProgrammeSubjects] = useState([]);
-  
+
   // Subject and module search
   const [programmeSubjectSearch, setProgrammeSubjectSearch] = useState("");
   const [subjectModuleSearch, setSubjectModuleSearch] = useState("");
@@ -348,6 +348,7 @@ function HomePage() {
 
   const [subjectData, setSubjectData] = useState({
     subjectName: "",
+    creditHours: "",
     targetGpa: "",
     semesterId: "",
   });
@@ -524,9 +525,6 @@ function HomePage() {
     };
 
   }, [navigate]);
-
-
-
   // Collect all semester results and calculate GPA
   // using the student's own university grading scale.
 
@@ -534,14 +532,28 @@ function HomePage() {
     () =>
       semesters.flatMap((semester) =>
         (semester.subjects || []).map((subject) => {
+
+          const programmeSubject = programmeSubjects.find(
+            (item) =>
+              item.id === subject.programmeSubjectId ||
+              item.subjectName?.trim().toLowerCase() ===
+              subject.subjectName?.trim().toLowerCase()
+          );
+
           const matchingGrade = gradingScale.find(
             (item) =>
-              item.grade.toUpperCase() ===
+              item.grade?.toUpperCase() ===
               subject.result?.toUpperCase()
           );
 
           return {
             ...subject,
+
+            creditHours: Number(
+              subject.creditHours ??
+              programmeSubject?.creditHours ??
+              0
+            ),
 
             gpaValue: matchingGrade
               ? Number(matchingGrade.gpaValue)
@@ -552,20 +564,80 @@ function HomePage() {
           };
         })
       ),
-    [semesters, gradingScale]
+    [semesters, gradingScale, programmeSubjects]
   );
+  // =====================================
+  // CREDIT-WEIGHTED CUMULATIVE GPA
+  // =====================================
 
-  // Current GPA: unweighted average of entered subject GPA values.
   const currentGPA = useMemo(() => {
     if (!allResults.length) return 0;
 
-    const total = allResults.reduce(
-      (sum, item) => sum + Number(item.gpaValue || 0),
-      0
-    );
+    let totalGradePoints = 0;
+    let totalCredits = 0;
 
-    return total / allResults.length;
+    allResults.forEach((item) => {
+      const gradePoint = Number(item.gpaValue);
+      const credits = Number(item.creditHours);
+
+      if (
+        Number.isFinite(gradePoint) &&
+        Number.isFinite(credits) &&
+        credits > 0
+      ) {
+        totalGradePoints += gradePoint * credits;
+        totalCredits += credits;
+      }
+    });
+
+    if (totalCredits === 0) return 0;
+
+    return totalGradePoints / totalCredits;
   }, [allResults]);
+
+  // =====================================
+  // INDIVIDUAL SEMESTER GPA
+  // =====================================
+
+  const semesterGpaSummaries = useMemo(() => {
+    return semesters.map((semester) => {
+      let totalGradePoints = 0;
+      let totalCredits = 0;
+
+      (semester.subjects || []).forEach((subject) => {
+        const grade = gradingScale.find(
+          (item) =>
+            item.grade.toUpperCase() ===
+            subject.result?.toUpperCase()
+        );
+
+        const gradePoint = Number(
+          grade?.gpaValue ?? subject.gpaValue
+        );
+
+        const credits = Number(subject.creditHours);
+
+        if (
+          Number.isFinite(gradePoint) &&
+          Number.isFinite(credits) &&
+          credits > 0
+        ) {
+          totalGradePoints += gradePoint * credits;
+          totalCredits += credits;
+        }
+      });
+
+      return {
+        semesterId: semester.id,
+        semesterName: semester.semesterName,
+        totalCredits,
+        semesterGPA:
+          totalCredits > 0
+            ? totalGradePoints / totalCredits
+            : 0,
+      };
+    });
+  }, [semesters, gradingScale]);
 
   const completedCount = new Set(
     allResults.map((item) => item.subjectName.trim().toLowerCase())
@@ -680,20 +752,30 @@ function HomePage() {
       return;
     }
 
-    const validSubjects = semesterData.subjects.every(
-      (subject) =>
+    const validSubjects = semesterData.subjects.every((subject) => {
+      const programmeSubject = programmeSubjects.find(
+        (item) =>
+          item.subjectName.trim().toLowerCase() ===
+          subject.subjectName.trim().toLowerCase()
+      );
+
+      const selectedGrade = gradingScale.find(
+        (item) =>
+          item.grade.toUpperCase() ===
+          subject.result.toUpperCase()
+      );
+
+      return (
         subject.subjectName.trim() &&
-        subject.result &&
-        gradingScale.some(
-          (item) =>
-            item.grade.toUpperCase() ===
-            subject.result.toUpperCase()
-        )
-    );
+        programmeSubject &&
+        Number(programmeSubject.creditHours) > 0 &&
+        selectedGrade
+      );
+    });
 
     if (!validSubjects) {
       alert(
-        "Please enter every subject name and select a valid grade."
+        "Please ensure every subject is registered in My Programme Subjects, has valid credits, and has a valid grade."
       );
       return;
     }
@@ -706,6 +788,12 @@ function HomePage() {
         academicYear: semesterData.academicYear.trim(),
 
         subjects: semesterData.subjects.map((subject) => {
+          const programmeSubject = programmeSubjects.find(
+            (item) =>
+              item.subjectName.trim().toLowerCase() ===
+              subject.subjectName.trim().toLowerCase()
+          );
+
           const selectedGrade = gradingScale.find(
             (item) =>
               item.grade.toUpperCase() ===
@@ -713,12 +801,17 @@ function HomePage() {
           );
 
           return {
-            subjectName: subject.subjectName.trim(),
+            programmeSubjectId: programmeSubject.id,
+
+            subjectName: programmeSubject.subjectName,
+
+            creditHours: Number(programmeSubject.creditHours),
+
             result: selectedGrade.grade,
+
             gpaValue: Number(selectedGrade.gpaValue),
           };
         }),
-
         createdAt: serverTimestamp(),
       };
 
@@ -764,10 +857,22 @@ function HomePage() {
     if (!user || saving) return;
 
     const subjectName = subjectData.subjectName.trim();
+    const creditHours = Number(subjectData.creditHours);
     const targetGpa = Number(subjectData.targetGpa);
 
     if (!subjectName) {
       alert("Please enter a subject name.");
+      return;
+    }
+
+    // Validate subject credit hours.
+    if (
+      subjectData.creditHours === "" ||
+      !Number.isFinite(creditHours) ||
+      creditHours <= 0 ||
+      creditHours > 30
+    ) {
+      alert("Enter valid subject credits (greater than 0 and up to 30).");
       return;
     }
 
@@ -805,9 +910,9 @@ function HomePage() {
         setSaving(false);
         return;
       }
-
       const subjectDocument = {
         subjectName,
+        creditHours,
         targetGpa,
         semesterId: selectedSemester.id,
         semesterName: selectedSemester.semesterName,
@@ -856,6 +961,7 @@ function HomePage() {
 
       setSubjectData({
         subjectName: "",
+        creditHours: "",
         targetGpa: "",
         semesterId: "",
       });
@@ -870,13 +976,12 @@ function HomePage() {
       setSaving(false);
     }
   };
-
-
   const handleEditSubject = (subject) => {
     setEditingSubjectId(subject.id);
 
     setSubjectData({
       subjectName: subject.subjectName || "",
+      creditHours: String(subject.creditHours ?? ""),
       targetGpa: String(subject.targetGpa ?? ""),
       semesterId: subject.semesterId || "",
     });
@@ -2159,6 +2264,7 @@ function HomePage() {
                   <th>Subject Name</th>
                   <th>Target GPA</th>
                   <th>Achieved GPA</th>
+                  <th>Credits</th>
                   <th>Result</th>
                   <th>Status</th>
                   <th>Actions</th>
@@ -2178,6 +2284,10 @@ function HomePage() {
                       <td>{subject.subjectName}</td>
 
                       <td>{Number(subject.targetGpa).toFixed(2)}</td>
+
+                      <td>
+                        {Number(subject.creditHours || 0).toFixed(1)}
+                      </td>
 
                       <td>
                         {result
@@ -2244,23 +2354,6 @@ function HomePage() {
                 lecture notes for each subject.
               </p>
             </div>
-
-            <button
-              className="cm-primary-btn"
-              onClick={() => {
-                setEditingModuleId(null);
-
-                setModuleData({
-                  moduleNumber: "",
-                  moduleName: "",
-                  gpaValue: "",
-                });
-
-                setShowModuleForm((previous) => !previous);
-              }}
-            >
-              + Add Module
-            </button>
           </div>
 
           {/* SUBJECT SEARCH AND SEMESTER FILTER */}
@@ -3018,6 +3111,24 @@ function HomePage() {
                 subjectName: e.target.value,
               })}
               placeholder="e.g. Database Management Systems"
+              required
+            />
+
+            <label>Subject Credit Hours</label>
+
+            <input
+              type="number"
+              min="0.5"
+              max="30"
+              step="0.5"
+              value={subjectData.creditHours}
+              onChange={(e) =>
+                setSubjectData({
+                  ...subjectData,
+                  creditHours: e.target.value,
+                })
+              }
+              placeholder="e.g. 3"
               required
             />
 
