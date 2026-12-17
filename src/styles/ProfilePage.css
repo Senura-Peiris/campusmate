@@ -1,0 +1,615 @@
+/* =========================================
+   CAMPUSMATE - PROFILE PAGE
+========================================= */
+
+* {
+    box-sizing: border-box;
+}
+
+:root {
+    --cm-navy: #171e36;
+    --cm-navy-light: #222d4b;
+    --cm-green: #4fd1a1;
+    --cm-green-dark: #27ae83;
+    --cm-background: #f4f6fb;
+    --cm-white: #ffffff;
+    --cm-text: #252e43;
+    --cm-muted: #7d879b;
+    --cm-border: #e7eaf1;
+    --cm-danger: #e45c68;
+}
+
+.cm-profile-page {
+    min-height: 100vh;
+    background: var(--cm-background);
+    color: var(--cm-text);
+    font-family: "Inter", "Segoe UI", Arial, sans-serif;
+}
+
+/* =========================================
+   HEADER
+========================================= */
+
+.cm-profile-header {
+    min-height: 82px;
+    background: var(--cm-navy);
+    padding: 0 7%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    box-shadow: 0 4px 18px rgba(23, 30, 54, 0.12);
+}
+
+.cm-profile-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: white;
+    background: transparent;
+    border: none;
+    font-size: 23px;
+    font-weight: 800;
+    cursor: pointer;
+}
+
+.cm-profile-brand span {
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    background: var(--cm-green);
+    color: var(--cm-navy);
+    border-radius: 12px;
+    font-size: 23px;
+    font-weight: 900;
+}
+
+.cm-back-dashboard {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    color: white;
+    padding: 11px 19px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: 0.25s ease;
+}
+
+.cm-back-dashboard:hover {
+    background: var(--cm-green);
+    color: var(--cm-navy);
+    border-color: var(--cm-green);
+    transform: translateY(-2px);
+}
+
+/* =========================================
+   MAIN CONTENT
+========================================= */
+
+.cm-profile-content {
+    width: min(1150px, 90%);
+    margin: 0 auto;
+    padding: 45px 0 70px;
+}
+
+.cm-profile-title {
+    margin-bottom: 30px;
+}
+
+.cm-profile-title>span {
+    display: inline-block;
+    color: var(--cm-green-dark);
+    background: rgba(79, 209, 161, 0.13);
+    padding: 7px 13px;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+}
+
+.cm-profile-title h1 {
+    margin: 13px 0 7px;
+    color: var(--cm-navy);
+    font-size: clamp(29px, 4vw, 38px);
+    font-weight: 800;
+    letter-spacing: -1px;
+}
+
+.cm-profile-title p {
+    color: var(--cm-muted);
+    font-size: 14px;
+    margin: 0;
+    line-height: 1.7;
+}
+
+/* =========================================
+   PROFILE CARDS
+========================================= */
+
+.cm-profile-card {
+    background: var(--cm-white);
+    border: 1px solid var(--cm-border);
+    border-radius: 17px;
+    padding: 30px;
+    margin-bottom: 23px;
+    box-shadow: 0 5px 25px rgba(23, 30, 54, 0.045);
+    transition: box-shadow 0.25s ease;
+}
+
+.cm-profile-card:hover {
+    box-shadow: 0 9px 30px rgba(23, 30, 54, 0.075);
+}
+
+/* =========================================
+   PROFILE IMAGE SECTION
+========================================= */
+
+.cm-profile-image-card {
+    display: flex;
+    align-items: center;
+    gap: 30px;
+    padding: 30px 35px;
+    position: relative;
+    overflow: hidden;
+}
+
+.cm-profile-image-card::before {
+    content: "";
+    position: absolute;
+    width: 190px;
+    height: 190px;
+    right: -65px;
+    top: -95px;
+    background: rgba(79, 209, 161, 0.10);
+    border-radius: 50%;
+}
+
+.cm-profile-picture {
+    width: 125px;
+    height: 125px;
+    flex-shrink: 0;
+    position: relative;
+}
+
+.cm-profile-picture img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+    border: 5px solid white;
+    outline: 3px solid var(--cm-green);
+    background: #e9edf5;
+}
+
+.cm-image-edit {
+    position: absolute;
+    bottom: 3px;
+    right: 0;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--cm-green);
+    color: var(--cm-navy);
+    border: 3px solid white;
+    font-size: 17px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: 0.2s ease;
+}
+
+.cm-image-edit:hover {
+    transform: scale(1.1);
+    background: var(--cm-green-dark);
+    color: white;
+}
+
+.cm-profile-picture-info {
+    position: relative;
+    z-index: 1;
+}
+
+.cm-profile-picture-info h2 {
+    color: var(--cm-navy);
+    margin: 0 0 6px;
+    font-size: 23px;
+    font-weight: 800;
+}
+
+.cm-profile-picture-info p {
+    color: var(--cm-text);
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 5px;
+}
+
+.cm-profile-picture-info span {
+    display: block;
+    color: var(--cm-muted);
+    font-size: 13px;
+    margin-bottom: 16px;
+}
+
+.cm-upload-btn {
+    display: inline-flex;
+    padding: 10px 17px;
+    border-radius: 8px;
+    background: var(--cm-navy);
+    color: white;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: 0.25s ease;
+}
+
+.cm-upload-btn:hover {
+    background: var(--cm-green);
+    color: var(--cm-navy);
+    transform: translateY(-2px);
+}
+
+.cm-profile-picture-info small {
+    display: block;
+    margin-top: 9px;
+    color: #9aa2b2;
+    font-size: 11px;
+}
+
+/* =========================================
+   SECTION HEADINGS
+========================================= */
+
+.cm-profile-section-heading {
+    margin-bottom: 26px;
+    padding-bottom: 17px;
+    border-bottom: 1px solid var(--cm-border);
+}
+
+.cm-profile-section-heading h2 {
+    color: var(--cm-navy);
+    font-size: 19px;
+    font-weight: 800;
+    margin: 0 0 7px;
+}
+
+.cm-profile-section-heading p {
+    color: var(--cm-muted);
+    font-size: 13px;
+    margin: 0;
+}
+
+/* =========================================
+   TWO COLUMN FORM GRID
+========================================= */
+
+.cm-profile-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 23px 25px;
+}
+
+.cm-profile-form-grid>div {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.cm-profile-form-grid label,
+.cm-delete-form label {
+    color: var(--cm-text);
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 9px;
+}
+
+.cm-profile-form-grid input,
+.cm-profile-form-grid select,
+.cm-delete-form input {
+    width: 100%;
+    min-width: 0;
+    height: 47px;
+    padding: 0 14px;
+    border: 1px solid #e1e5ed;
+    border-radius: 9px;
+    background: #fafbfe;
+    color: var(--cm-text);
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+    transition: 0.25s ease;
+}
+
+.cm-profile-form-grid input:focus,
+.cm-profile-form-grid select:focus,
+.cm-delete-form input:focus {
+    border-color: var(--cm-green-dark);
+    background: white;
+    box-shadow: 0 0 0 3px rgba(79, 209, 161, 0.13);
+}
+
+.cm-profile-form-grid input:disabled {
+    background: #f0f2f7;
+    color: #8790a2;
+    cursor: not-allowed;
+}
+
+.cm-profile-form-grid select {
+    cursor: pointer;
+}
+
+/* =========================================
+   SAVE BUTTON
+========================================= */
+
+.cm-profile-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 30px;
+    padding-top: 22px;
+    border-top: 1px solid var(--cm-border);
+}
+
+.cm-profile-save {
+    min-width: 155px;
+    padding: 13px 22px;
+    background: var(--cm-navy);
+    color: white;
+    border: none;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: 0.25s ease;
+}
+
+.cm-profile-save:hover {
+    background: var(--cm-green);
+    color: var(--cm-navy);
+    transform: translateY(-2px);
+    box-shadow: 0 5px 15px rgba(79, 209, 161, 0.2);
+}
+
+.cm-profile-save:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+    transform: none;
+}
+
+/* =========================================
+   ACCOUNT MANAGEMENT
+========================================= */
+
+.cm-danger-card {
+    border-top: 4px solid var(--cm-green);
+}
+
+.cm-account-action {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 19px 0;
+    border-bottom: 1px solid var(--cm-border);
+}
+
+.cm-account-action:last-of-type {
+    border-bottom: none;
+}
+
+.cm-account-action h3 {
+    color: var(--cm-navy);
+    font-size: 14px;
+    font-weight: 800;
+    margin: 0 0 6px;
+}
+
+.cm-account-action p {
+    color: var(--cm-muted);
+    font-size: 12px;
+    margin: 0;
+    line-height: 1.6;
+}
+
+.cm-logout-btn,
+.cm-delete-btn {
+    flex-shrink: 0;
+    padding: 10px 19px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: 0.25s ease;
+}
+
+.cm-logout-btn {
+    background: var(--cm-navy);
+    border: 1px solid var(--cm-navy);
+    color: white;
+}
+
+.cm-logout-btn:hover {
+    background: var(--cm-green);
+    color: var(--cm-navy);
+    border-color: var(--cm-green);
+}
+
+.cm-delete-btn {
+    background: #fff1f2;
+    border: 1px solid #ffd5d9;
+    color: var(--cm-danger);
+}
+
+.cm-delete-btn:hover {
+    background: var(--cm-danger);
+    border-color: var(--cm-danger);
+    color: white;
+}
+
+/* =========================================
+   DELETE ACCOUNT FORM
+========================================= */
+
+.cm-delete-form {
+    background: #fff8f8;
+    border: 1px solid #f6d8db;
+    padding: 23px;
+    margin-top: 18px;
+    border-radius: 12px;
+}
+
+.cm-delete-form input {
+    display: block;
+    background: white;
+    margin-bottom: 12px;
+}
+
+.cm-delete-form p {
+    color: var(--cm-danger);
+    font-size: 12px;
+    margin: 10px 0 17px;
+}
+
+.cm-delete-form button {
+    padding: 12px 18px;
+    background: var(--cm-danger);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: 0.2s ease;
+}
+
+.cm-delete-form button:hover {
+    background: #c83c4a;
+}
+
+.cm-delete-form button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* =========================================
+   LOADING
+========================================= */
+
+.profile-loading {
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: var(--cm-background);
+    color: var(--cm-navy);
+    font-size: 17px;
+    font-weight: 700;
+}
+
+.profile-loading::after {
+    content: "";
+    width: 19px;
+    height: 19px;
+    margin-left: 12px;
+    border: 3px solid #dce4e9;
+    border-top-color: var(--cm-green-dark);
+    border-radius: 50%;
+    animation: cm-spin 0.8s linear infinite;
+}
+
+@keyframes cm-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* =========================================
+   RESPONSIVE DESIGN
+========================================= */
+
+@media (max-width: 768px) {
+    .cm-profile-header {
+        padding: 15px 5%;
+    }
+
+    .cm-profile-content {
+        width: 92%;
+        padding-top: 30px;
+    }
+
+    .cm-profile-card {
+        padding: 23px;
+    }
+
+    .cm-profile-form-grid {
+        gap: 19px;
+    }
+}
+
+@media (max-width: 550px) {
+    .cm-profile-header {
+        align-items: flex-start;
+        flex-direction: column;
+        padding: 17px 5%;
+        gap: 13px;
+    }
+
+    .cm-profile-brand {
+        font-size: 20px;
+    }
+
+    .cm-back-dashboard {
+        width: 100%;
+    }
+
+    .cm-profile-content {
+        width: 92%;
+        padding: 28px 0 45px;
+    }
+
+    .cm-profile-image-card {
+        flex-direction: column;
+        text-align: center;
+        padding: 27px 18px;
+        gap: 20px;
+    }
+
+    .cm-profile-picture-info {
+        width: 100%;
+    }
+
+    .cm-profile-form-grid {
+        grid-template-columns: 1fr;
+        gap: 18px;
+    }
+
+    .cm-profile-card {
+        padding: 21px 17px;
+        border-radius: 13px;
+    }
+
+    .cm-account-action {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 13px;
+    }
+
+    .cm-logout-btn,
+    .cm-delete-btn {
+        width: 100%;
+    }
+
+    .cm-profile-actions {
+        justify-content: stretch;
+    }
+
+    .cm-profile-save {
+        width: 100%;
+    }
+
+    .cm-profile-title h1 {
+        font-size: 29px;
+    }
+}
