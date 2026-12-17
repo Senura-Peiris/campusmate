@@ -31,8 +31,12 @@ function HomePage() {
   const navigate = useNavigate();
 
   const [student, setStudent] = useState(null);
-  const [semesters, setSemesters] = useState([]);
-  const [programmeSubjects, setProgrammeSubjects] = useState([]);
+  // Subject and module search
+  const [programmeSubjectSearch, setProgrammeSubjectSearch] = useState("");
+  const [subjectModuleSearch, setSubjectModuleSearch] = useState("");
+
+  // Semester filter
+  const [selectedSemesterFilter, setSelectedSemesterFilter] = useState("all");
   // Generate semester options using the registered semester count.
   const semesterOptions = useMemo(() => {
     const count = Number(student?.numberOfSemesters || 0);
@@ -55,10 +59,6 @@ function HomePage() {
   const [editingModuleId, setEditingModuleId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [modules, setModules] = useState([]);
-
-  // Subject and module search
-  const [programmeSubjectSearch, setProgrammeSubjectSearch] = useState("");
-  const [subjectModuleSearch, setSubjectModuleSearch] = useState("");
 
   // Lecture materials
   const [lectureMaterials, setLectureMaterials] = useState({});
@@ -95,17 +95,29 @@ function HomePage() {
       .includes(programmeSubjectSearch.toLowerCase())
   );
 
+  // Filter programme subjects by subject name.
+  // This search also works with the existing module search.
+  const filteredSemesterSubjects = useMemo(() => {
+    const search = subjectModuleSearch.trim().toLowerCase();
+
+    return programmeSubjects.filter((subject) =>
+      subject.subjectName?.toLowerCase().includes(search)
+    );
+  }, [programmeSubjects, subjectModuleSearch]);
+
+  // Group subjects according to their semesters.
   const semesterGroups = useMemo(() => {
     const groups = semesterOptions.map((semester) => ({
       id: semester.id,
       title: semester.semesterName,
       academicYear: "",
-      subjects: filteredProgrammeSubjects.filter(
+      subjects: filteredSemesterSubjects.filter(
         (subject) => subject.semesterId === semester.id
       ),
     }));
 
-    const unassignedSubjects = filteredProgrammeSubjects.filter(
+    // Include subjects that have no semester assigned.
+    const unassignedSubjects = filteredSemesterSubjects.filter(
       (subject) => !subject.semesterId
     );
 
@@ -119,7 +131,26 @@ function HomePage() {
     }
 
     return groups;
-  }, [semesterOptions, filteredProgrammeSubjects]);
+  }, [semesterOptions, filteredSemesterSubjects]);
+
+  // Apply the selected semester filter.
+  const visibleSemesterGroups = useMemo(() => {
+    return semesterGroups.filter((semester) => {
+      const matchesSemester =
+        selectedSemesterFilter === "all" ||
+        semester.id === selectedSemesterFilter;
+
+      // Hide empty semester cards while searching.
+      const matchesSearch =
+        !subjectModuleSearch.trim() || semester.subjects.length > 0;
+
+      return matchesSemester && matchesSearch;
+    });
+  }, [
+    semesterGroups,
+    selectedSemesterFilter,
+    subjectModuleSearch,
+  ]);
 
   // Search modules
   const filteredModules = modules.filter((module) =>
@@ -2226,23 +2257,68 @@ function HomePage() {
             </button>
           </div>
 
-          {/* SEARCH SUBJECTS AND MODULES */}
-          <div className="cm-search-box">
-            <input
-              type="text"
-              placeholder="Search subjects or modules..."
-              value={subjectModuleSearch}
-              onChange={(e) => setSubjectModuleSearch(e.target.value)}
-            />
-          </div>
+          {/* SUBJECT SEARCH AND SEMESTER FILTER */}
+          <div className="cm-semester-filter-bar">
 
+            {/* Search subjects */}
+            <div className="cm-semester-search">
+              <span className="cm-search-icon">⌕</span>
+
+              <input
+                type="text"
+                placeholder="Search subjects by name..."
+                value={subjectModuleSearch}
+                onChange={(e) => setSubjectModuleSearch(e.target.value)}
+              />
+
+              {subjectModuleSearch && (
+                <button
+                  type="button"
+                  className="cm-clear-search"
+                  onClick={() => setSubjectModuleSearch("")}
+                  aria-label="Clear search"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+
+            {/* Filter by semester */}
+            <div className="cm-semester-filter">
+
+              <span>Filter:</span>
+
+              <select
+                value={selectedSemesterFilter}
+                onChange={(e) =>
+                  setSelectedSemesterFilter(e.target.value)
+                }
+              >
+                <option value="all">All Semesters</option>
+
+                {semesterOptions.map((semester) => (
+                  <option key={semester.id} value={semester.id}>
+                    {semester.semesterName}
+                  </option>
+                ))}
+
+                {programmeSubjects.some((subject) => !subject.semesterId) && (
+                  <option value="unassigned">
+                    Unassigned Subjects
+                  </option>
+                )}
+              </select>
+
+            </div>
+
+          </div>
           {/* PROGRAMME SUBJECTS AND LECTURE MATERIALS */}
 
           {/* SUBJECTS GROUPED BY SEMESTER */}
 
           <div className="cm-semester-subject-groups">
 
-            {semesterGroups.map((semester) => (
+            {visibleSemesterGroups.map((semester) => (
 
               <div className="cm-semester-subject-section" key={semester.id}>
 
@@ -2398,12 +2474,27 @@ function HomePage() {
 
             ))}
 
-            {!semesterGroups.length && (
-              <p className="cm-empty">
-                No subjects found. Add a subject and assign it to a semester.
-              </p>
-            )}
+            {!visibleSemesterGroups.length && (
+              <div className="cm-semester-no-results">
+                <span>🔍</span>
 
+                <h4>No matching subjects found</h4>
+
+                <p>
+                  Try another subject name or select a different semester.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubjectModuleSearch("");
+                    setSelectedSemesterFilter("all");
+                  }}
+                >
+                  Clear Search & Filter
+                </button>
+              </div>
+            )}
           </div>
           {/* MODULE MANAGEMENT */}
           <div className="cm-module-management-heading">
