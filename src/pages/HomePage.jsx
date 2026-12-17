@@ -349,9 +349,25 @@ function HomePage() {
   const [subjectData, setSubjectData] = useState({
     subjectName: "",
     creditHours: "",
-    targetGpa: "",
+    targetGrade: "",
     semesterId: "",
   });
+  // Bulk programme subject entry
+  const [bulkSemesterId, setBulkSemesterId] = useState("");
+
+  const [bulkProgrammeRows, setBulkProgrammeRows] = useState([
+    {
+      subjectName: "",
+      creditHours: "",
+      targetGrade: "",
+      subjectCode: "",
+    },
+  ]);
+  const [programmePdfLoading, setProgrammePdfLoading] =
+    useState(false);
+
+  const [programmePdfName, setProgrammePdfName] =
+    useState("");
   // =====================================
   // CAMPUSMATE GLOBAL THEME
   // Shared with IndexPage.jsx
@@ -705,18 +721,25 @@ function HomePage() {
         ? Number(latestResult.gpaValue)
         : null;
 
-      const targetGpa = Number(subject.targetGpa || 0);
+      const targetGradeEntry = gradingScale.find(
+        (item) => item.grade === subject.targetGrade
+      );
+
+      const targetGradeGpa = targetGradeEntry
+        ? Number(targetGradeEntry.gpaValue)
+        : null;
 
       return {
         ...subject,
         achievedGpa,
         result: latestResult?.result || "",
         needsImprovement:
-          achievedGpa !== null && achievedGpa < targetGpa,
+          achievedGpa !== null && targetGradeGpa !== null &&
+          achievedGpa < targetGradeGpa,
         pending: achievedGpa === null,
       };
     });
-  }, [programmeSubjects, allResults]);
+  }, [programmeSubjects, allResults, gradingScale]);
 
   const weakSubjects = subjectPerformance
     .filter((subject) => subject.needsImprovement)
@@ -858,7 +881,7 @@ function HomePage() {
 
     const subjectName = subjectData.subjectName.trim();
     const creditHours = Number(subjectData.creditHours);
-    const targetGpa = Number(subjectData.targetGpa);
+    const targetGrade = subjectData.targetGrade;
 
     if (!subjectName) {
       alert("Please enter a subject name.");
@@ -913,7 +936,7 @@ function HomePage() {
       const subjectDocument = {
         subjectName,
         creditHours,
-        targetGpa,
+        targetGrade,
         semesterId: selectedSemester.id,
         semesterName: selectedSemester.semesterName,
         academicYear: selectedSemester.academicYear || "",
@@ -962,7 +985,7 @@ function HomePage() {
       setSubjectData({
         subjectName: "",
         creditHours: "",
-        targetGpa: "",
+        targetGrade: "",
         semesterId: "",
       });
 
@@ -972,6 +995,396 @@ function HomePage() {
     } catch (error) {
       console.error("Subject saving error:", error);
       alert("Unable to save programme subject.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+
+  const handleProgrammePdfUpload = async (e) => {
+    const file = e.target.files?.[0];
+
+    if (!file) return;
+
+    if (file.type !== "application/pdf") {
+      alert("Please select a PDF file.");
+      e.target.value = "";
+      return;
+    }
+
+    setProgrammePdfLoading(true);
+    setProgrammePdfName(file.name);
+
+    try {
+      const buffer = await file.arrayBuffer();
+
+      const pdf = await pdfjsLib.getDocument({
+        data: new Uint8Array(buffer),
+      }).promise;
+
+      const extractedRows = [];
+
+      for (
+        let pageNumber = 1;
+        pageNumber <= pdf.numPages;
+        pageNumber++
+      ) {
+        const page = await pdf.getPage(pageNumber);
+        const viewport = page.getViewport({ scale: 1 });
+
+        const content = await page.getTextContent();
+
+        // Collect every text item with its actual PDF position.
+        const positionedItems = content.items
+          .filter((item) => item.str?.trim())
+          .map((item) => ({
+            text: item.str.trim(),
+            x: item.transform[4],
+            y: viewport.height - item.transform[5],
+          }));
+
+        // Subject IDs identify the beginning of each table row.
+        const subjectStarts = positionedItems
+          .filter(
+            (item) =>
+              item.x < 140 &&
+              /^[A-Z]{2,}\d{2,}$/i.test(item.text)
+          )
+          .sort((a, b) => a.y - b.y);
+
+        console.log(
+          "Detected subject IDs:",
+          subjectStarts
+        );
+
+        for (let i = 0; i < subjectStarts.length; i++) {
+          const current = subjectStarts[i];
+
+          const next = subjectStarts[i + 1];
+
+          // Collect text belonging to this subject's row.
+          const rowItems = positionedItems.filter(
+            (item) =>
+              item.y >= current.y - 1 &&
+              (!next || item.y < next.y - 1)
+          );
+
+          // Subject name column.
+          const subjectName = rowItems
+            .filter(
+              (item) =>
+                item.x >= 140 && item.x < 250
+            )
+            .sort((a, b) => a.y - b.y)
+            .map((item) => item.text)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim();
+
+          // Credit column.
+          const creditItem = rowItems.find(
+            (item) =>
+              item.x >= 250 &&
+              item.x < 320 &&
+              /^\d+(?:\.\d+)?$/.test(item.text)
+          );
+
+          // Semester column.
+          const semesterItem = rowItems.find(
+            (item) =>
+              item.x >= 320 &&
+              /^\d+$/.test(item.text)
+          );
+
+          const creditHours = Number(
+            creditItem?.text
+          );
+
+          const semesterNumber = Number(
+            semesterItem?.text
+          );
+
+          const semester = semesterOptions.find(
+            (item) =>
+              item.id === `semester-${semesterNumber}`
+          );
+
+          const extractedSubject = {
+            subjectCode: current.text,
+            subjectName,
+            creditHours: String(creditHours),
+            targetGrade: "",
+            semesterNumber: Number.isInteger(semesterNumber)
+              ? semesterNumber
+              : null,
+            semesterId: semester?.id || "",
+          };
+
+          console.log(
+            "Parsed subject:",
+            extractedSubject
+          );
+
+          if (
+            !subjectName ||
+            !Number.isFinite(creditHours) ||
+            creditHours <= 0
+          ) {
+            console.warn(
+              "Invalid or unsupported subject row:",
+              extractedSubject
+            );
+
+            continue;
+          }
+
+          extractedRows.push(extractedSubject);
+        }
+      }
+
+      // Remove duplicate subject codes.
+      const uniqueRows = extractedRows.filter(
+        (row, index, array) =>
+          array.findIndex(
+            (item) =>
+              item.subjectCode === row.subjectCode
+          ) === index
+      );
+
+      console.log(
+        "FINAL EXTRACTED SUBJECTS:",
+        uniqueRows
+      );
+
+      if (!uniqueRows.length) {
+        alert(
+          "No subjects were detected. Check the console for PDF column positions and semester configuration."
+        );
+        return;
+      }
+
+      setBulkProgrammeRows(uniqueRows);
+
+      const hasSemesterInformation = uniqueRows.every(
+        (row) => row.semesterNumber !== null
+      );
+
+      setBulkSemesterId("");
+
+      console.log(
+        "PDF contains semester information:",
+        hasSemesterInformation
+      );
+
+      alert(
+        `Successfully detected ${uniqueRows.length} subjects. Please review before saving.`
+      );
+
+    } catch (error) {
+      console.error(
+        "Programme PDF extraction error:",
+        error
+      );
+
+      alert("Unable to analyse this PDF.");
+
+    } finally {
+      setProgrammePdfLoading(false);
+      e.target.value = "";
+    }
+  };
+  // Add another subject row
+  const addBulkProgrammeRow = () => {
+    setBulkProgrammeRows((prev) => [
+      ...prev,
+      { subjectName: "", creditHours: "", targetGpa: "" },
+    ]);
+  };
+
+  // Update a subject row
+  const updateBulkProgrammeRow = (index, field, value) => {
+    setBulkProgrammeRows((previous) =>
+      previous.map((row, i) =>
+        i === index ? { ...row, [field]: value } : row
+      )
+    );
+  };
+
+  // Remove a subject row
+  const removeBulkProgrammeRow = (index) => {
+    setBulkProgrammeRows((previous) =>
+      previous.filter((_, i) => i !== index)
+    );
+  };
+
+  // Save all programme subjects under the selected semester
+  const handleBulkProgrammeSubjectsSubmit = async (e) => {
+    e.preventDefault();
+
+    const user = auth.currentUser;
+
+    if (!user || saving) return;
+
+    const selectedSemester = semesterOptions.find(
+      (semester) => semester.id === bulkSemesterId
+    );
+
+    if (!selectedSemester) {
+      alert("Please select a semester.");
+      return;
+    }
+
+    // Ignore completely empty rows
+    const enteredSubjects = bulkProgrammeRows
+      .filter(
+        (row) =>
+          row.subjectName.trim() ||
+          row.creditHours !== "" ||
+          row.targetGpa !== ""
+      )
+      .map((row) => ({
+        subjectName: row.subjectName.trim(),
+        creditHours: Number(row.creditHours),
+        targetGrade: row.targetGrade,
+        rawCreditHours: row.creditHours,
+        rawTargetGpa: row.targetGrade,
+      }));
+
+    if (!enteredSubjects.length) {
+      alert("Please enter at least one subject.");
+      return;
+    }
+
+    // Validate every subject
+    for (let i = 0; i < enteredSubjects.length; i++) {
+      const subject = enteredSubjects[i];
+
+      if (
+        !subject.subjectName ||
+        subject.rawCreditHours === "" ||
+        subject.rawTargetGpa === ""
+      ) {
+        alert(`Please complete Subject ${i + 1}.`);
+        return;
+      }
+
+      if (
+        !Number.isFinite(subject.creditHours) ||
+        subject.creditHours <= 0 ||
+        subject.creditHours > 30
+      ) {
+        alert(`Invalid credit hours in Subject ${i + 1}.`);
+        return;
+      }
+
+      if (
+        !targetGrade ||
+        !gradingScale.some(
+          (item) => item.grade === targetGrade
+        )
+      ) {
+        alert("Please select a valid target grade from your grading scale.");
+        return;
+      }
+    }
+    const rowSemesterId =
+      row.semesterId || bulkSemesterId;
+
+    const rowSemester = semesterOptions.find(
+      (semester) => semester.id === rowSemesterId
+    );
+
+    if (!rowSemester) {
+      alert("Please select a valid semester for every subject.");
+      return;
+    }
+
+    // Check duplicate names in the new entries
+    const newNames = enteredSubjects.map((subject) =>
+      subject.subjectName.toLowerCase()
+    );
+
+    if (new Set(newNames).size !== newNames.length) {
+      alert("Duplicate subjects found. Please remove duplicate names.");
+      return;
+    }
+
+    // Check existing programme subjects
+    const existingNames = new Set(
+      programmeSubjects.map((subject) =>
+        subject.subjectName.trim().toLowerCase()
+      )
+    );
+
+    const duplicate = enteredSubjects.find((subject) =>
+      existingNames.has(subject.subjectName.toLowerCase())
+    );
+
+    if (duplicate) {
+      alert(`${duplicate.subjectName} already exists in your programme list.`);
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const batch = writeBatch(db);
+
+      const subjectCollection = collection(
+        db,
+        "users",
+        user.uid,
+        "programmeSubjects"
+      );
+
+      const newSubjects = enteredSubjects.map((subject) => {
+        const subjectRef = doc(subjectCollection);
+
+        const subjectDocument = {
+          subjectCode: row.subjectCode || "",
+          subjectName: row.subjectName.trim(),
+          creditHours: Number(row.creditHours),
+          targetGpa: Number(row.targetGpa) || 0,
+
+          semesterId: rowSemester.id,
+          semesterName: rowSemester.semesterName,
+
+          academicYear: student?.academicYear || "",
+
+          createdAt: serverTimestamp(),
+        };
+        batch.set(subjectRef, subjectDocument);
+
+        return {
+          id: subjectRef.id,
+          ...subjectDocument,
+          createdAt: new Date(),
+        };
+      });
+
+      // Save all subjects together
+      await batch.commit();
+
+      setProgrammeSubjects((previous) => [
+        ...previous,
+        ...newSubjects,
+      ]);
+
+      // Reset the form
+      setBulkProgrammeRows([
+        { subjectName: "", creditHours: "", targetGpa: "" },
+        { subjectName: "", creditHours: "", targetGpa: "" },
+        { subjectName: "", creditHours: "", targetGpa: "" },
+      ]);
+
+      setBulkSemesterId("");
+      setShowSubjectForm(false);
+
+      alert(`${newSubjects.length} subjects saved successfully!`);
+
+    } catch (error) {
+      console.error("Bulk subject saving error:", error);
+      alert("Unable to save programme subjects.");
     } finally {
       setSaving(false);
     }
@@ -2240,10 +2653,18 @@ function HomePage() {
             </div>
 
             <button
+              type="button"
               className="cm-primary-btn"
-              onClick={() => setShowSubjectForm(true)}
+              onClick={() => {
+                setEditingSubjectId(null);
+                setBulkSemesterId("");
+                setBulkProgrammeRows([
+                  { subjectName: "", creditHours: "", targetGpa: "" },
+                ]);
+                setShowSubjectForm(true);
+              }}
             >
-              + Add Subject
+              + Add Subjects
             </button>
           </div>
 
@@ -2262,7 +2683,7 @@ function HomePage() {
               <thead>
                 <tr>
                   <th>Subject Name</th>
-                  <th>Target GPA</th>
+                  <th>Target Grade</th>
                   <th>Achieved GPA</th>
                   <th>Credits</th>
                   <th>Result</th>
@@ -2283,7 +2704,9 @@ function HomePage() {
                     <tr key={subject.id}>
                       <td>{subject.subjectName}</td>
 
-                      <td>{Number(subject.targetGpa).toFixed(2)}</td>
+                      <td>
+                        {subject.targetGrade || "Not set"}
+                      </td>
 
                       <td>
                         {Number(subject.creditHours || 0).toFixed(1)}
@@ -2295,8 +2718,9 @@ function HomePage() {
                           : "Not entered"}
                       </td>
 
-                      <td>{result?.result || "—"}</td>
-
+                      <td>
+                        {result?.result || "Not entered"}
+                      </td>
                       <td>
                         <span
                           className={
@@ -2595,312 +3019,6 @@ function HomePage() {
               </div>
             )}
           </div>
-          {/* MODULE MANAGEMENT */}
-          <div className="cm-module-management-heading">
-            <h3>Manage Modules</h3>
-            <p>Add modules manually or import them using a PDF.</p>
-          </div>
-          {/* PDF UPLOAD */}
-          <div className="cm-module-upload">
-
-            <div className="cm-module-upload-icon">📄</div>
-
-            <div className="cm-module-upload-content">
-              <h4>Import Full Module List</h4>
-
-              <p>
-                Upload your university module list PDF. CampusMate will
-                extract module numbers, names and GPA values for review.
-              </p>
-
-              <label className="cm-primary-btn cm-module-upload-btn">
-                {modulePdfLoading ? "Reading PDF..." : "Upload Module PDF"}
-
-                <input
-                  type="file"
-                  accept=".pdf,application/pdf"
-                  hidden
-                  disabled={modulePdfLoading}
-                  onChange={handleModulePdfUpload}
-                />
-              </label>
-            </div>
-          </div>
-
-          {/* MANUAL MODULE FORM */}
-          {showModuleForm && (
-            <form
-              className="cm-module-form"
-              onSubmit={handleModuleSubmit}
-            >
-              <h4>
-                {editingModuleId
-                  ? "Update Module Details"
-                  : "Add Module Details"}
-              </h4>
-
-              <div className="cm-module-form-grid">
-
-                <div>
-                  <label>Module Number</label>
-                  <input
-                    value={moduleData.moduleNumber}
-                    onChange={(e) =>
-                      setModuleData((previous) => ({
-                        ...previous,
-                        moduleNumber: e.target.value,
-                      }))
-                    }
-                    placeholder="e.g. SE101"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label>Module Name</label>
-                  <input
-                    value={moduleData.moduleName}
-                    onChange={(e) =>
-                      setModuleData((previous) => ({
-                        ...previous,
-                        moduleName: e.target.value,
-                      }))
-                    }
-                    placeholder="e.g. Software Engineering"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label>GPA (0–4)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="4"
-                    step="0.01"
-                    value={moduleData.gpaValue}
-                    onChange={(e) =>
-                      setModuleData((previous) => ({
-                        ...previous,
-                        gpaValue: e.target.value,
-                      }))
-                    }
-                    placeholder="e.g. 3.50"
-                    required
-                  />
-                </div>
-
-              </div>
-
-              <div className="cm-modal-actions">
-                <button
-                  type="button"
-                  className="cm-secondary-btn"
-                  onClick={() => {
-                    setShowModuleForm(false);
-                    setEditingModuleId(null);
-
-                    setModuleData({
-                      moduleNumber: "",
-                      moduleName: "",
-                      gpaValue: "",
-                    });
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="cm-primary-btn"
-                  disabled={moduleSaving}
-                >
-                  {moduleSaving
-                    ? "Saving..."
-                    : editingModuleId
-                      ? "Update Module"
-                      : "Save Module"}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* PDF IMPORT PREVIEW */}
-          {showImportPreview && (
-            <div className="cm-module-preview">
-
-              <div className="cm-panel-heading">
-                <div>
-                  <h4>Review Extracted Modules</h4>
-                  <p>
-                    {extractedModules.length} module(s) detected.
-                    Correct any mistakes before importing.
-                  </p>
-                </div>
-              </div>
-
-              <div className="cm-table-wrap">
-                <table className="cm-table">
-                  <thead>
-                    <tr>
-                      <th>Module Number</th>
-                      <th>Module Name</th>
-                      <th>GPA</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {extractedModules.map((item, index) => (
-                      <tr key={`${item.moduleNumber}-${index}`}>
-                        <td>
-                          <input
-                            value={item.moduleNumber}
-                            onChange={(e) =>
-                              updateExtractedModule(
-                                index,
-                                "moduleNumber",
-                                e.target.value
-                              )
-                            }
-                          />
-                        </td>
-
-                        <td>
-                          <input
-                            value={item.moduleName}
-                            onChange={(e) =>
-                              updateExtractedModule(
-                                index,
-                                "moduleName",
-                                e.target.value
-                              )
-                            }
-                          />
-                        </td>
-
-                        <td>
-                          <input
-                            type="number"
-                            min="0"
-                            max="4"
-                            step="0.01"
-                            value={item.gpaValue}
-                            onChange={(e) =>
-                              updateExtractedModule(
-                                index,
-                                "gpaValue",
-                                e.target.value
-                              )
-                            }
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="cm-modal-actions">
-                <button
-                  type="button"
-                  className="cm-secondary-btn"
-                  onClick={() => {
-                    setShowImportPreview(false);
-                    setExtractedModules([]);
-                  }}
-                >
-                  Cancel Import
-                </button>
-
-                <button
-                  type="button"
-                  className="cm-primary-btn"
-                  onClick={handleImportModules}
-                  disabled={moduleSaving}
-                >
-                  {moduleSaving ? "Importing..." : "Confirm and Save Modules"}
-                </button>
-              </div>
-
-            </div>
-          )}
-
-          {/* SAVED MODULES TABLE */}
-          <div className="cm-table-wrap cm-module-table cm-list-scroll">
-
-            <table className="cm-table">
-              <thead>
-                <tr>
-                  <th>Module Number</th>
-                  <th>Module Name</th>
-                  <th>GPA</th>
-                  <th>Source</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-
-
-              <tbody>
-                {filteredModules.map((item) => (
-                  <tr key={item.id}>
-
-                    <td>
-                      <strong>{item.moduleNumber}</strong>
-                    </td>
-
-                    <td>{item.moduleName}</td>
-
-                    <td>
-                      {Number(item.gpaValue).toFixed(2)}
-                    </td>
-
-                    <td>
-                      <span className="cm-status-done">
-                        {item.source === "pdf"
-                          ? "PDF Import"
-                          : "Manual"}
-                      </span>
-                    </td>
-
-                    <td>
-                      <div className="cm-action-buttons">
-
-                        <button
-                          type="button"
-                          className="cm-edit-btn"
-                          onClick={() => handleEditModule(item)}
-                        >
-                          Edit
-                        </button>
-
-                        <button
-                          type="button"
-                          className="cm-module-delete"
-                          onClick={() => handleDeleteModule(item.id)}
-                        >
-                          Delete
-                        </button>
-
-                      </div>
-                    </td>
-
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            {!modules.length && (
-              <p className="cm-empty">
-                No modules have been added yet. Add your first module
-                or upload your module list PDF.
-              </p>
-            )}
-
-          </div>
-
-          <div className="cm-module-total">
-            Total saved modules: <strong>{modules.length}</strong>
-          </div>
-
         </section>
 
         {/* SEMESTER RESULTS */}
@@ -3090,100 +3208,306 @@ function HomePage() {
         </div>
       )}
 
-      {/* ADD PROGRAMME SUBJECT MODAL */}
+
+      {/* ADD / EDIT PROGRAMME SUBJECT MODAL */}
+
       {showSubjectForm && (
         <div className="cm-modal-overlay">
-          <form className="cm-modal cm-small-modal" onSubmit={handleSubjectSubmit}>
+
+          <form
+            className="cm-modal"
+            onSubmit={
+              editingSubjectId
+                ? handleSubjectSubmit
+                : handleBulkProgrammeSubjectsSubmit
+            }
+          >
+
             <div className="cm-modal-heading">
-              <h2>
-                {editingSubjectId
-                  ? "Update Programme Subject"
-                  : "Add Programme Subject"}
-              </h2>
-              <button type="button" onClick={() => setShowSubjectForm(false)}>×</button>
+              <div>
+                <h2>
+                  {editingSubjectId
+                    ? "Update Programme Subject"
+                    : "Add Programme Subjects"}
+                </h2>
+
+                <p>
+                  {editingSubjectId
+                    ? "Update your subject details."
+                    : "Select a semester and add all your subjects together."}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSubjectForm(false);
+                  setEditingSubjectId(null);
+                }}
+              >
+                ×
+              </button>
             </div>
 
-            <label>Subject Name</label>
-            <input
-              value={subjectData.subjectName}
-              onChange={(e) => setSubjectData({
-                ...subjectData,
-                subjectName: e.target.value,
-              })}
-              placeholder="e.g. Database Management Systems"
-              required
-            />
+            {/* EDIT EXISTING SUBJECT */}
+            {editingSubjectId ? (
 
-            <label>Subject Credit Hours</label>
+              <>
 
-            <input
-              type="number"
-              min="0.5"
-              max="30"
-              step="0.5"
-              value={subjectData.creditHours}
-              onChange={(e) =>
-                setSubjectData({
-                  ...subjectData,
-                  creditHours: e.target.value,
-                })
-              }
-              placeholder="e.g. 3"
-              required
-            />
+                <label>Subject Name</label>
 
-            <label>Target GPA (0–4)</label>
-            <input
-              type="number"
-              min="0"
-              max="4"
-              step="0.01"
-              value={subjectData.targetGpa}
-              onChange={(e) => setSubjectData({
-                ...subjectData,
-                targetGpa: e.target.value,
-              })}
-              placeholder="e.g. 3.70"
-              required
-            />
+                <input
+                  value={subjectData.subjectName}
+                  onChange={(e) =>
+                    setSubjectData({
+                      ...subjectData,
+                      subjectName: e.target.value,
+                    })
+                  }
+                  required
+                />
 
-            <label>Select Semester</label>
+                <label>Subject Credit Hours</label>
 
-            <select
-              value={subjectData.semesterId}
-              onChange={(e) =>
-                setSubjectData({
-                  ...subjectData,
-                  semesterId: e.target.value,
-                })
-              }
-              required
-            >
-              <option value="">Select a semester</option>
+                <input
+                  type="number"
+                  min="0.5"
+                  max="30"
+                  step="0.5"
+                  value={subjectData.creditHours}
+                  onChange={(e) =>
+                    setSubjectData({
+                      ...subjectData,
+                      creditHours: e.target.value,
+                    })
+                  }
+                  required
+                />
 
-              {semesterOptions.map((semester) => (
-                <option key={semester.id} value={semester.id}>
-                  {semester.semesterName}
-                </option>
-              ))}
-            </select>
+                <label>Target GPA (0–4)</label>
+
+                <input
+                  type="number"
+                  min="0"
+                  max="4"
+                  step="0.01"
+                  value={subjectData.targetGpa}
+                  onChange={(e) =>
+                    setSubjectData({
+                      ...subjectData,
+                      targetGpa: e.target.value,
+                    })
+                  }
+                  required
+                />
+
+                <label>Select Semester</label>
+
+                <select
+                  value={subjectData.semesterId}
+                  onChange={(e) =>
+                    setSubjectData({
+                      ...subjectData,
+                      semesterId: e.target.value,
+                    })
+                  }
+                  required
+                >
+                  <option value="">Select Semester</option>
+
+                  {semesterOptions.map((semester) => (
+                    <option key={semester.id} value={semester.id}>
+                      {semester.semesterName}
+                    </option>
+                  ))}
+                </select>
+
+              </>
+
+            ) : (
+
+              <>
+
+                {/* SELECT SEMESTER FIRST */}
+
+                <div className="cm-bulk-semester">
+
+                  <label>Select Semester</label>
+
+                  <select
+                    value={bulkSemesterId}
+                    onChange={(e) => setBulkSemesterId(e.target.value)}
+                    required
+                  >
+
+                    <option value="">Choose your semester</option>
+
+                    {semesterOptions.map((semester) => (
+                      <option key={semester.id} value={semester.id}>
+                        {semester.semesterName}
+                      </option>
+                    ))}
+
+                  </select>
+
+                </div>
+
+                {/* PROGRAMME PDF UPLOAD */}
+                <div className="cm-programme-pdf-upload">
+
+                  <div className="cm-programme-pdf-icon">📄</div>
+
+                  <div className="cm-programme-pdf-content">
+                    <h3>Import Subjects from PDF</h3>
+
+                    <p>
+                      Upload your programme structure PDF.
+                      CampusMate will extract subject names, credits
+                      and semester information.
+                    </p>
+
+                    <label className="cm-programme-pdf-button">
+                      {programmePdfLoading
+                        ? "Analysing PDF..."
+                        : "Choose Programme PDF"}
+
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf"
+                        hidden
+                        disabled={programmePdfLoading}
+                        onChange={handleProgrammePdfUpload}
+                      />
+                    </label>
+
+                    {programmePdfName && (
+                      <small>Selected: {programmePdfName}</small>
+                    )}
+                  </div>
+
+                </div>
+
+                {/* MULTIPLE SUBJECT ROWS */}
+
+                {bulkProgrammeRows.map((subject, index) => (
+
+                  <div
+                    className="cm-bulk-subject-row"
+                    key={index}
+                  >
+
+                    <div className="cm-bulk-row-title">
+                      <strong>Subject {index + 1}</strong>
+
+                      {bulkProgrammeRows.length > 1 && (
+                        <button
+                          type="button"
+                          className="cm-remove-row"
+                          onClick={() => removeBulkProgrammeRow(index)}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+
+                    <label>Subject Name</label>
+
+                    <input
+                      type="text"
+                      placeholder="e.g. Database Management Systems"
+                      value={subject.subjectName}
+                      onChange={(e) =>
+                        updateBulkProgrammeRow(
+                          index,
+                          "subjectName",
+                          e.target.value
+                        )
+                      }
+                      required
+                    />
+
+                    <div className="cm-bulk-subject-fields">
+
+                      <div>
+                        <label>Credit Hours</label>
+
+                        <input
+                          type="number"
+                          min="0.5"
+                          max="30"
+                          step="0.5"
+                          placeholder="e.g. 3"
+                          value={subject.creditHours}
+                          onChange={(e) =>
+                            updateBulkProgrammeRow(
+                              index,
+                              "creditHours",
+                              e.target.value
+                            )
+                          }
+                          required
+                        />
+                      </div>
+
+                      <div>
+                        <label>Target Grade</label>
+
+                        <select
+                          value={subject.targetGrade || ""}
+                          onChange={(e) =>
+                            updateBulkProgrammeRow(
+                              index,
+                              "targetGrade",
+                              e.target.value
+                            )
+                          }
+                          required
+                        >
+                          <option value="">Choose target grade</option>
+
+                          {gradingScale.map((grade) => (
+                            <option key={grade.id} value={grade.grade}>
+                              {grade.grade} ({Number(grade.gpaValue).toFixed(2)} GPA)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                    </div>
+
+                  </div>
+
+                ))}
+
+                {/* ADD ANOTHER SUBJECT */}
+                <button
+                  type="button"
+                  className="cm-add-subject-btn"
+                  onClick={addBulkProgrammeRow}
+                >
+                  + Add Another Subject
+                </button>
+
+              </>
+            )}
+
+            {/* MODAL ACTIONS */}
 
             <div className="cm-modal-actions">
+
               <button
                 type="button"
                 className="cm-secondary-btn"
                 onClick={() => {
                   setShowSubjectForm(false);
                   setEditingSubjectId(null);
-                  setSubjectData({
-                    subjectName: "",
-                    targetGpa: "",
-                  });
                 }}
               >
                 Cancel
               </button>
+
               <button
+                type="submit"
                 className="cm-primary-btn"
                 disabled={saving}
               >
@@ -3191,13 +3515,15 @@ function HomePage() {
                   ? "Saving..."
                   : editingSubjectId
                     ? "Update Subject"
-                    : "Save Subject"}
+                    : "Save All Subjects"}
               </button>
+
             </div>
+
           </form>
+
         </div>
       )}
-
       {/* =====================================
           ADD / EDIT GRADING SCALE MODAL
       ===================================== */}
