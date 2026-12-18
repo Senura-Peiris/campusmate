@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { auth, db, storage } from "../firebase";
 import "../styles/HomePage.css";
-
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
@@ -14,7 +13,10 @@ import {
   writeBatch,
   deleteDoc,
   serverTimestamp,
-  addDoc
+  addDoc,
+  Timestamp,
+  onSnapshot,
+  setDoc
 } from "firebase/firestore";
 
 import {
@@ -25,13 +27,73 @@ import {
 } from "firebase/storage";
 
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { useNavigate } from "react-router-dom";
+import {
+  useNavigate,
+  useLocation
+} from "react-router-dom";
+
+const getSubjectSemesterId = (subject) => {
+  if (subject.semesterId) {
+    return subject.semesterId;
+  }
+
+  const semesterNumber = Number(subject.semesterNumber);
+
+  if (Number.isInteger(semesterNumber) && semesterNumber > 0) {
+    return `semester-${semesterNumber}`;
+  }
+
+  const match = String(subject.semesterName || "").match(/(\d+)/);
+
+  return match ? `semester-${match[1]}` : "unassigned";
+};
 
 function HomePage() {
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const incomingSubject =
+    location.state?.improvementSubject || null;
 
   const [student, setStudent] = useState(null);
+  // ==========================================
+  // EXAM NOTIFICATION STATES
+  // ==========================================
+
+  const [notifications, setNotifications] = useState([]);
+
+  const [showNotifications, setShowNotifications] = useState(false);
+
+
+  const [selectedAnalyticsSemester, setSelectedAnalyticsSemester] =
+    useState("all");
+
+  const chartColors = [
+    "#4385F5",
+    "#20B99A",
+    "#A477F5",
+    "#F5A742",
+    "#EC6B91",
+    "#26B6D5",
+    "#7C91AA",
+    "#E18A45",
+    "#55A66B",
+    "#B56BCB"
+  ];
+  const unreadNotificationCount = notifications.filter(
+    notification => !notification.read
+  ).length;
   const [semesters, setSemesters] = useState([]);
+  // Programme subject semester filter
+  const [programmeSemesterFilter, setProgrammeSemesterFilter] =
+    useState("all");
+
+  // Examination results PDF import
+  const [resultPdfLoading, setResultPdfLoading] = useState(false);
+  const [resultPdfName, setResultPdfName] = useState("");
+  const [resultPdfPreview, setResultPdfPreview] = useState([]);
+  const [resultPdfSemester, setResultPdfSemester] = useState("");
+  const [resultPdfAcademicYear, setResultPdfAcademicYear] = useState("");
 
 
   // IMPORTANT: Programme subjects state
@@ -40,12 +102,34 @@ function HomePage() {
   // Subject and module search
   const [programmeSubjectSearch, setProgrammeSubjectSearch] = useState("");
   const [subjectModuleSearch, setSubjectModuleSearch] = useState("");
+  const [detectedProgrammeSemesterCount, setDetectedProgrammeSemesterCount] =
+    useState(0);
 
   // Semester filter
   const [selectedSemesterFilter, setSelectedSemesterFilter] = useState("all");
   // Generate semester options using the registered semester count.
+
   const semesterOptions = useMemo(() => {
-    const count = Number(student?.numberOfSemesters || 0);
+    const registeredCount = Number(
+      student?.numberOfSemesters || 0
+    );
+
+    const savedSubjectCount = Math.max(
+      0,
+      ...programmeSubjects.map((subject) =>
+        Number(
+          subject.semesterNumber ||
+          subject.semesterId?.match(/semester-(\d+)/)?.[1] ||
+          0
+        )
+      )
+    );
+
+    const count = Math.max(
+      registeredCount,
+      detectedProgrammeSemesterCount,
+      savedSubjectCount
+    );
 
     if (!Number.isInteger(count) || count < 1) {
       return [];
@@ -55,13 +139,28 @@ function HomePage() {
       id: `semester-${index + 1}`,
       semesterName: `Semester ${index + 1}`,
     }));
-  }, [student?.numberOfSemesters]);
+
+  }, [
+    student?.numberOfSemesters,
+    programmeSubjects,
+    detectedProgrammeSemesterCount,
+  ]);
 
   const [loading, setLoading] = useState(true);
   const [showSemesterForm, setShowSemesterForm] = useState(false);
   const [showSubjectForm, setShowSubjectForm] = useState(false);
   // Editing states
   const [editingSubjectId, setEditingSubjectId] = useState(null);
+
+  // Multiple programme subject selection
+  const [selectedProgrammeSubjectIds, setSelectedProgrammeSubjectIds] =
+    useState([]);
+
+  // Bulk editing
+  const [showBulkSubjectEdit, setShowBulkSubjectEdit] = useState(false);
+  const [bulkEditRows, setBulkEditRows] = useState([]);
+  const [bulkSubjectSaving, setBulkSubjectSaving] = useState(false);
+
   const [editingModuleId, setEditingModuleId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [modules, setModules] = useState([]);
@@ -94,12 +193,31 @@ function HomePage() {
     { grade: "", gpaValue: "" },
   ]);
 
-  // Search programme subjects
-  const filteredProgrammeSubjects = programmeSubjects.filter((subject) =>
-    subject.subjectName
-      ?.toLowerCase()
-      .includes(programmeSubjectSearch.toLowerCase())
-  );
+  const filteredProgrammeSubjects = useMemo(() => {
+    const search = programmeSubjectSearch.trim().toLowerCase();
+
+    return programmeSubjects.filter((subject) => {
+      const matchesSearch = subject.subjectName
+        ?.toLowerCase()
+        .includes(search);
+
+      const semesterId =
+        subject.semesterId ||
+        (subject.semesterNumber
+          ? `semester-${subject.semesterNumber}`
+          : "");
+
+      const matchesSemester =
+        programmeSemesterFilter === "all" ||
+        semesterId === programmeSemesterFilter;
+
+      return matchesSearch && matchesSemester;
+    });
+  }, [
+    programmeSubjects,
+    programmeSubjectSearch,
+    programmeSemesterFilter,
+  ]);
 
   // Filter programme subjects by subject name.
   // This search also works with the existing module search.
@@ -112,19 +230,19 @@ function HomePage() {
   }, [programmeSubjects, subjectModuleSearch]);
 
   // Group subjects according to their semesters.
+  // Group subjects according to their semesters.
   const semesterGroups = useMemo(() => {
     const groups = semesterOptions.map((semester) => ({
       id: semester.id,
       title: semester.semesterName,
       academicYear: "",
       subjects: filteredSemesterSubjects.filter(
-        (subject) => subject.semesterId === semester.id
+        subject => getSubjectSemesterId(subject) === semester.id
       ),
     }));
 
-    // Include subjects that have no semester assigned.
     const unassignedSubjects = filteredSemesterSubjects.filter(
-      (subject) => !subject.semesterId
+      subject => getSubjectSemesterId(subject) === "unassigned"
     );
 
     if (unassignedSubjects.length > 0) {
@@ -157,6 +275,8 @@ function HomePage() {
     selectedSemesterFilter,
     subjectModuleSearch,
   ]);
+
+
 
   // Search modules
   const filteredModules = modules.filter((module) =>
@@ -368,6 +488,9 @@ function HomePage() {
 
   const [programmePdfName, setProgrammePdfName] =
     useState("");
+
+  const [programmePdfHasSemesters, setProgrammePdfHasSemesters] =
+    useState(false);
   // =====================================
   // CAMPUSMATE GLOBAL THEME
   // Shared with IndexPage.jsx
@@ -541,97 +664,456 @@ function HomePage() {
     };
 
   }, [navigate]);
+
+  // ==========================================
+  // REAL-TIME EXAM NOTIFICATIONS
+  // ==========================================
+
+  useEffect(() => {
+
+    const user = auth.currentUser;
+
+    if (!user || !student) return;
+
+    const examsRef = collection(
+      db,
+      "users",
+      user.uid,
+      "exams"
+    );
+
+    const notificationsRef = collection(
+      db,
+      "users",
+      user.uid,
+      "notifications"
+    );
+
+    // ======================================
+    // LISTEN TO EXAMINATION CHANGES
+    // ======================================
+
+    const unsubscribeExams = onSnapshot(
+      examsRef,
+      async (snapshot) => {
+
+        const now = new Date();
+
+        const todayKey = [
+          now.getFullYear(),
+          String(now.getMonth() + 1).padStart(2, "0"),
+          String(now.getDate()).padStart(2, "0")
+        ].join("-");
+
+        for (const examDocument of snapshot.docs) {
+
+          const exam = examDocument.data();
+
+          const examDate = exam.examAt?.toDate
+            ? exam.examAt.toDate()
+            : new Date(exam.examAt);
+
+          // Ignore completed or invalid examinations.
+          if (
+            Number.isNaN(examDate.getTime()) ||
+            examDate <= now
+          ) {
+            continue;
+          }
+
+          // Unique notification for this exam and date.
+          const notificationId =
+            `exam-${examDocument.id}-${todayKey}`;
+
+          const notificationRef = doc(
+            db,
+            "users",
+            user.uid,
+            "notifications",
+            notificationId
+          );
+
+          try {
+
+            const existingNotification = await getDoc(
+              notificationRef
+            );
+
+            // Do not create a duplicate reminder.
+            if (!existingNotification.exists()) {
+
+              await setDoc(notificationRef, {
+
+                type: "exam_reminder",
+
+                examId: examDocument.id,
+
+                title: "Examination Reminder",
+
+                message: `${exam.examName} - ${exam.subjectName}`,
+
+                examName: exam.examName,
+
+                subjectName: exam.subjectName,
+
+                examAt: examDate,
+
+                location: exam.location || "",
+
+                read: false,
+
+                createdAt: serverTimestamp()
+
+              });
+
+            }
+
+          } catch (error) {
+
+            console.error(
+              "Unable to create exam reminder:",
+              error
+            );
+
+          }
+
+        }
+
+      },
+      (error) => {
+        console.error("Exam listener error:", error);
+      }
+    );
+
+    // ======================================
+    // LISTEN TO NOTIFICATIONS IN REAL TIME
+    // ======================================
+
+    const unsubscribeNotifications = onSnapshot(
+      notificationsRef,
+      (snapshot) => {
+
+        const notificationList = snapshot.docs.map(item => ({
+          id: item.id,
+          ...item.data()
+        }));
+
+        notificationList.sort((a, b) => {
+
+          const dateA = a.createdAt?.toDate
+            ? a.createdAt.toDate()
+            : new Date(a.createdAt || 0);
+
+          const dateB = b.createdAt?.toDate
+            ? b.createdAt.toDate()
+            : new Date(b.createdAt || 0);
+
+          return dateB - dateA;
+
+        });
+
+        setNotifications(notificationList);
+
+      },
+      (error) => {
+        console.error(
+          "Notification listener error:",
+          error
+        );
+      }
+    );
+
+    return () => {
+      unsubscribeExams();
+      unsubscribeNotifications();
+    };
+
+  }, [student]);
   // Collect all semester results and calculate GPA
   // using the student's own university grading scale.
 
-  const allResults = useMemo(
-    () =>
-      semesters.flatMap((semester) =>
-        (semester.subjects || []).map((subject) => {
+  // =====================================
+  // FILTER RESULTS USING ACTIVE PROGRAMME SUBJECTS
+  // =====================================
 
-          const programmeSubject = programmeSubjects.find(
-            (item) =>
-              item.id === subject.programmeSubjectId ||
-              item.subjectName?.trim().toLowerCase() ===
-              subject.subjectName?.trim().toLowerCase()
+  const allResults = useMemo(() => {
+
+    const activeSubjectsById = new Map(
+      programmeSubjects.map((subject) => [
+        subject.id,
+        subject,
+      ])
+    );
+
+    const activeSubjectsByName = new Map(
+      programmeSubjects.map((subject) => [
+        subject.subjectName?.trim().toLowerCase(),
+        subject,
+      ])
+    );
+
+    return semesters.flatMap((semester) =>
+      (semester.subjects || []).flatMap((subject) => {
+
+        // First match by Firestore programme subject ID.
+        let programmeSubject = subject.programmeSubjectId
+          ? activeSubjectsById.get(subject.programmeSubjectId)
+          : null;
+
+        // Fallback for older examination records without a matching ID.
+        if (!programmeSubject) {
+          programmeSubject = activeSubjectsByName.get(
+            subject.subjectName?.trim().toLowerCase()
           );
+        }
 
-          const matchingGrade = gradingScale.find(
-            (item) =>
-              item.grade?.toUpperCase() ===
-              subject.result?.toUpperCase()
-          );
+        // IMPORTANT:
+        // Ignore results whose programme subjects no longer exist.
+        if (!programmeSubject) {
+          return [];
+        }
 
-          return {
-            ...subject,
+        const matchingGrade = gradingScale.find(
+          (item) =>
+            item.grade?.toUpperCase() ===
+            subject.result?.toUpperCase()
+        );
 
-            creditHours: Number(
-              subject.creditHours ??
-              programmeSubject?.creditHours ??
-              0
-            ),
+        return [{
+          ...subject,
 
-            gpaValue: matchingGrade
-              ? Number(matchingGrade.gpaValue)
-              : Number(subject.gpaValue ?? 0),
+          semesterId: semester.id,
 
-            semesterName: semester.semesterName,
-            academicYear: semester.academicYear,
-          };
-        })
-      ),
-    [semesters, gradingScale, programmeSubjects]
-  );
+          programmeSubjectId: programmeSubject.id,
+
+          subjectName: programmeSubject.subjectName,
+
+          creditHours: Number(
+            programmeSubject.creditHours ?? 0
+          ),
+
+          gpaValue: matchingGrade
+            ? Number(matchingGrade.gpaValue)
+            : Number(subject.gpaValue ?? 0),
+
+          semesterName: semester.semesterName,
+
+          academicYear: semester.academicYear,
+
+          semesterCreatedAt: semester.createdAt,
+        }];
+      })
+    );
+
+  }, [semesters, gradingScale, programmeSubjects]);
+
+
+  // ==========================================
+  // SEMESTER & SUBJECT ANALYTICS
+  // PLACE AFTER allResults
+  // ==========================================
+
+  const semesterAnalytics = useMemo(() => {
+
+    const totalCredits = programmeSubjects.reduce(
+      (sum, subject) =>
+        sum + Math.max(0, Number(subject.creditHours || 0)),
+      0
+    );
+
+    // Calculate semester subject distribution
+    const semesterData = semesterOptions.map((semester) => {
+
+      const subjects = programmeSubjects.filter((subject) =>
+        subject.semesterId === semester.id ||
+        `semester-${subject.semesterNumber}` === semester.id
+      );
+
+      const credits = subjects.reduce(
+        (sum, subject) =>
+          sum + Math.max(0, Number(subject.creditHours || 0)),
+        0
+      );
+
+      return {
+        ...semester,
+        subjectCount: subjects.length,
+        totalCredits: credits,
+        subjects,
+      };
+    });
+
+    const maxSubjects = Math.max(
+      1,
+      ...semesterData.map(semester => semester.subjectCount)
+    );
+
+    // Calculate subject credit weighting
+    const weightedSubjects = programmeSubjects
+      .map((subject) => {
+
+        const credits = Math.max(
+          0,
+          Number(subject.creditHours || 0)
+        );
+
+        const result = allResults
+          .filter(item =>
+            item.programmeSubjectId === subject.id
+          )
+          .sort((a, b) => {
+
+            const dateA = a.semesterCreatedAt?.toDate
+              ? a.semesterCreatedAt.toDate().getTime()
+              : 0;
+
+            const dateB = b.semesterCreatedAt?.toDate
+              ? b.semesterCreatedAt.toDate().getTime()
+              : 0;
+
+            return dateB - dateA;
+          })[0];
+
+        return {
+          ...subject,
+          credits,
+
+          weight: totalCredits > 0
+            ? (credits / totalCredits) * 100
+            : 0,
+
+          achievedGpa: result
+            ? Number(result.gpaValue)
+            : null,
+        };
+      })
+      .filter(subject => subject.credits > 0)
+      .sort((a, b) => b.credits - a.credits);
+
+    const mostSubjectsSemester = semesterData.length
+      ? [...semesterData].sort(
+        (a, b) => b.subjectCount - a.subjectCount
+      )[0]
+      : null;
+
+    const highestCreditSubject = weightedSubjects[0] || null;
+
+    return {
+      totalSemesters: semesterOptions.length,
+      totalSubjects: programmeSubjects.length,
+      totalCredits,
+      maxSubjects,
+      semesterData,
+      weightedSubjects,
+      mostSubjectsSemester,
+      highestCreditSubject,
+    };
+
+  }, [
+    semesterOptions,
+    programmeSubjects,
+    allResults,
+  ]);
+
+
   // =====================================
   // CREDIT-WEIGHTED CUMULATIVE GPA
   // =====================================
 
+  // =====================================
+  // UPDATED CUMULATIVE GPA
+  // =====================================
+
   const currentGPA = useMemo(() => {
-    if (!allResults.length) return 0;
+
+    if (!programmeSubjects.length || !allResults.length) {
+      return 0;
+    }
 
     let totalGradePoints = 0;
     let totalCredits = 0;
 
     allResults.forEach((item) => {
+
       const gradePoint = Number(item.gpaValue);
       const credits = Number(item.creditHours);
 
       if (
         Number.isFinite(gradePoint) &&
         Number.isFinite(credits) &&
+        gradePoint >= 0 &&
         credits > 0
       ) {
         totalGradePoints += gradePoint * credits;
         totalCredits += credits;
       }
+
     });
 
-    if (totalCredits === 0) return 0;
+    return totalCredits > 0
+      ? totalGradePoints / totalCredits
+      : 0;
 
-    return totalGradePoints / totalCredits;
-  }, [allResults]);
+  }, [allResults, programmeSubjects]);
 
   // =====================================
   // INDIVIDUAL SEMESTER GPA
   // =====================================
 
+  // =====================================
+  // UPDATED INDIVIDUAL SEMESTER GPA
+  // =====================================
+
+  // ==========================================
+  // MARK NOTIFICATION AS READ
+  // ==========================================
+
+  const markNotificationAsRead = async (notificationId) => {
+
+    const user = auth.currentUser;
+
+    if (!user) return;
+
+    try {
+
+      await updateDoc(
+        doc(
+          db,
+          "users",
+          user.uid,
+          "notifications",
+          notificationId
+        ),
+        {
+          read: true
+        }
+      );
+
+    } catch (error) {
+
+      console.error(
+        "Unable to update notification:",
+        error
+      );
+
+    }
+
+  };
   const semesterGpaSummaries = useMemo(() => {
+
     return semesters.map((semester) => {
+
+      const semesterResults = allResults.filter(
+        (item) => item.semesterId === semester.id
+      );
+
       let totalGradePoints = 0;
       let totalCredits = 0;
 
-      (semester.subjects || []).forEach((subject) => {
-        const grade = gradingScale.find(
-          (item) =>
-            item.grade.toUpperCase() ===
-            subject.result?.toUpperCase()
-        );
+      semesterResults.forEach((item) => {
 
-        const gradePoint = Number(
-          grade?.gpaValue ?? subject.gpaValue
-        );
-
-        const credits = Number(subject.creditHours);
+        const gradePoint = Number(item.gpaValue);
+        const credits = Number(item.creditHours);
 
         if (
           Number.isFinite(gradePoint) &&
@@ -641,28 +1123,46 @@ function HomePage() {
           totalGradePoints += gradePoint * credits;
           totalCredits += credits;
         }
+
       });
 
       return {
         semesterId: semester.id,
         semesterName: semester.semesterName,
         totalCredits,
+
         semesterGPA:
           totalCredits > 0
             ? totalGradePoints / totalCredits
             : 0,
       };
+
     });
-  }, [semesters, gradingScale]);
+
+  }, [semesters, allResults]);
+  // =====================================
+  // UPDATED SUBJECT COMPLETION & PROGRESS
+  // =====================================
 
   const completedCount = new Set(
-    allResults.map((item) => item.subjectName.trim().toLowerCase())
+    allResults.map((item) => item.programmeSubjectId)
   ).size;
 
   const totalSubjects = programmeSubjects.length;
-  const progress = totalSubjects
-    ? Math.min(100, (completedCount / totalSubjects) * 100)
-    : 0;
+
+  const pendingCount = Math.max(
+    0,
+    totalSubjects - completedCount
+  );
+
+  const progress =
+    totalSubjects > 0
+      ? Math.min(
+        100,
+        (completedCount / totalSubjects) * 100
+      )
+      : 0;
+
 
   const gradeCounts = useMemo(() => {
     const counts = {};
@@ -750,6 +1250,644 @@ function HomePage() {
   );
 
 
+
+  const handleExamResultsPdfUpload = async (e) => {
+    const file = e.target.files?.[0];
+
+    if (!file) return;
+
+    if (file.type !== "application/pdf") {
+      alert("Please upload a PDF file.");
+      e.target.value = "";
+      return;
+    }
+
+    if (!programmeSubjects.length) {
+      alert("Please add your programme subjects first.");
+      e.target.value = "";
+      return;
+    }
+
+    if (!gradingScale.length) {
+      alert("Please configure your grading scale first.");
+      e.target.value = "";
+      return;
+    }
+
+    setResultPdfLoading(true);
+    setResultPdfName(file.name);
+    setResultPdfPreview([]);
+
+    try {
+      const buffer = await file.arrayBuffer();
+
+      const pdf = await pdfjsLib.getDocument({
+        data: new Uint8Array(buffer),
+      }).promise;
+
+      const extractedResults = [];
+      const extractedSubjectIds = new Set();
+
+      // =========================================
+      // TEXT NORMALIZATION
+      // =========================================
+
+      const normalizeText = (value) =>
+        String(value || "")
+          .toLowerCase()
+          .replace(/[^\w\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+
+      const normalizeGrade = (value) =>
+        String(value || "")
+          .trim()
+          .toUpperCase()
+          .replace(/[−–]/g, "-")
+          .replace(/\s+/g, "");
+
+      // Sort longest grades first (B+ before B).
+      const sortedGrades = [...gradingScale]
+        .filter((item) => item.grade?.trim())
+        .sort(
+          (a, b) =>
+            b.grade.length - a.grade.length
+        );
+
+      // =========================================
+      // GRADE MATCHING
+      // =========================================
+
+
+
+      const findGradeInText = (text) => {
+
+        const normalized = String(text || "")
+          .toUpperCase()
+          .replace(/[−–]/g, "-");
+
+        for (const grade of sortedGrades) {
+
+          const gradeValue = normalizeGrade(grade.grade);
+
+          // Escape each character independently.
+          // This safely handles A+, B+, C+, A-, etc.
+          const flexibleGrade = [...gradeValue]
+            .map((character) =>
+              character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+            )
+            .join("\\s*");
+
+          const regex = new RegExp(
+            `(?:^|[^A-Z0-9])${flexibleGrade}(?=$|[^A-Z0-9])`,
+            "i"
+          );
+
+          if (regex.test(normalized)) {
+            return grade;
+          }
+        }
+
+        return null;
+      };
+
+      // =========================================
+      // PROCESS PDF PAGES
+      // =========================================
+
+      for (
+        let pageNumber = 1;
+        pageNumber <= pdf.numPages;
+        pageNumber++
+      ) {
+
+        const page = await pdf.getPage(pageNumber);
+
+        const viewport = page.getViewport({ scale: 1 });
+
+        const content = await page.getTextContent();
+
+        const items = content.items
+          .filter(
+            (item) =>
+              item.str &&
+              item.str.trim()
+          )
+          .map((item) => ({
+            text: item.str.trim(),
+            x: item.transform[4],
+            y: viewport.height - item.transform[5],
+          }));
+
+        const pageText = items
+          .map((item) => item.text)
+          .join(" ");
+
+        // Detect academic year.
+        const yearMatch = pageText.match(
+          /\b20\d{2}\s*[-/]\s*(?:20)?\d{2}\b/
+        );
+
+        const detectedAcademicYear = yearMatch
+          ? yearMatch[0].replace(/\s+/g, "")
+          : "";
+
+        // =========================================
+        // MATCH EACH REGISTERED PROGRAMME SUBJECT
+        // =========================================
+
+        for (const programmeSubject of programmeSubjects) {
+
+          if (extractedSubjectIds.has(programmeSubject.id)) {
+            continue;
+          }
+
+          const subjectName = normalizeText(
+            programmeSubject.subjectName
+          );
+
+          const subjectCode = normalizeText(
+            programmeSubject.subjectCode
+          );
+
+          // =====================================
+          // STEP 1: FIND SUBJECT CODE FIRST
+          // =====================================
+
+          let anchor = null;
+
+          if (subjectCode) {
+
+            anchor = items.find((item) => {
+
+              const normalizedItem = normalizeText(
+                item.text
+              );
+
+              return (
+                normalizedItem === subjectCode ||
+                new RegExp(
+                  `(?:^|\\s)${subjectCode.replace(
+                    /[.*+?^${}()|[\]\\]/g,
+                    "\\$&"
+                  )}(?:$|\\s)`,
+                  "i"
+                ).test(normalizedItem)
+              );
+
+            });
+
+          }
+
+          // =====================================
+          // STEP 2: FALLBACK TO SUBJECT NAME
+          // =====================================
+
+          if (!anchor && subjectName) {
+
+            const possibleAnchors = items.filter((item) => {
+
+              const normalizedItem = normalizeText(
+                item.text
+              );
+
+              // Prefer the subject column, not the
+              // grade/semester summary columns.
+              const isSubjectColumn =
+                item.x >= viewport.width * 0.10 &&
+                item.x <= viewport.width * 0.65;
+
+              return (
+                isSubjectColumn &&
+                (
+                  normalizedItem === subjectName ||
+                  (
+                    subjectName.length > 3 &&
+                    normalizedItem.includes(subjectName)
+                  )
+                )
+              );
+
+            });
+
+            if (possibleAnchors.length) {
+              anchor = possibleAnchors[0];
+            }
+          }
+
+          if (!anchor) {
+
+            console.warn(
+              "Subject not found in PDF:",
+              programmeSubject.subjectName,
+              programmeSubject.subjectCode
+            );
+
+            continue;
+          }
+
+          // =====================================
+          // STEP 3: COLLECT NEARBY TABLE CELLS
+          // =====================================
+
+          // Do not depend on PDF.js grouping the
+          // complete table row into one text line.
+          const getNearbyText = (tolerance) => {
+
+            return items
+              .filter(
+                (item) =>
+                  Math.abs(item.y - anchor.y) <= tolerance
+              )
+              .sort((a, b) => a.x - b.x)
+              .map((item) => item.text)
+              .join(" ");
+
+          };
+
+          // First try the closest baseline.
+          let nearbyText = getNearbyText(9);
+
+          let matchingGrade = findGradeInText(
+            nearbyText
+          );
+
+          // If PDF.js positioned the grade cell
+          // slightly differently, expand the search.
+          if (!matchingGrade) {
+
+            nearbyText = getNearbyText(15);
+
+            matchingGrade = findGradeInText(
+              nearbyText
+            );
+
+          }
+
+          // =====================================
+          // STEP 4: CHECK RESULT
+          // =====================================
+
+          if (!matchingGrade) {
+
+            console.warn(
+              "Subject found, but grade not detected:",
+              {
+                subject: programmeSubject.subjectName,
+                subjectCode: programmeSubject.subjectCode,
+                anchor,
+                nearbyText,
+                pageNumber,
+              }
+            );
+
+            continue;
+          }
+
+          // =====================================
+          // STEP 5: GET REGISTERED SEMESTER
+          // =====================================
+
+          const semesterNumber =
+            Number(programmeSubject.semesterNumber) ||
+            Number(
+              programmeSubject.semesterId?.match(
+                /semester-(\d+)/
+              )?.[1]
+            ) ||
+            null;
+
+          const semesterName =
+            semesterNumber
+              ? `Semester ${semesterNumber}`
+              : "";
+
+          // =====================================
+          // STEP 6: CREATE EXTRACTED RESULT
+          // =====================================
+
+          const result = {
+
+            programmeSubjectId: programmeSubject.id,
+
+            subjectCode:
+              programmeSubject.subjectCode || "",
+
+            subjectName:
+              programmeSubject.subjectName,
+
+            creditHours:
+              Number(programmeSubject.creditHours),
+
+            result:
+              matchingGrade.grade,
+
+            gpaValue:
+              Number(matchingGrade.gpaValue),
+
+            semesterName,
+
+            academicYear:
+              detectedAcademicYear,
+
+            source: "pdf",
+
+          };
+
+          extractedResults.push(result);
+
+          extractedSubjectIds.add(
+            programmeSubject.id
+          );
+
+          console.log(
+            "SUCCESSFULLY EXTRACTED SUBJECT:",
+            result
+          );
+
+        }
+      }
+
+      // =========================================
+      // FINAL RESULTS
+      // =========================================
+
+      if (!extractedResults.length) {
+
+        alert(
+          "No examination results could be matched. Check the browser console for details."
+        );
+
+        return;
+      }
+
+      setResultPdfPreview(extractedResults);
+
+      const firstYear = extractedResults.find(
+        (item) => item.academicYear
+      )?.academicYear || "";
+
+      setResultPdfAcademicYear(firstYear);
+
+      const missingSubjects = programmeSubjects.filter(
+        (subject) =>
+          !extractedSubjectIds.has(subject.id)
+      );
+
+      console.log(
+        "EXTRACTED RESULTS:",
+        extractedResults
+      );
+
+      console.log(
+        "MISSING SUBJECTS:",
+        missingSubjects.map((subject) => ({
+          name: subject.subjectName,
+          code: subject.subjectCode,
+        }))
+      );
+
+      // Special IOT debugging.
+      const iotResult = extractedResults.find(
+        (item) =>
+          item.subjectCode?.toUpperCase() === "SE009" ||
+          item.subjectName?.trim().toLowerCase() === "iot"
+      );
+
+      if (iotResult) {
+        console.log(
+          "IOT RESULT SUCCESSFULLY DETECTED:",
+          iotResult
+        );
+      } else {
+        console.warn(
+          "IOT RESULT WAS NOT DETECTED. Check subject code and nearby PDF text."
+        );
+      }
+
+      alert(
+        `${extractedResults.length} examination results detected successfully. Review them before saving.`
+      );
+
+    } catch (error) {
+
+      console.error(
+        "PDF examination result extraction error:",
+        error
+      );
+
+      alert(
+        "Unable to analyse the PDF. Check the browser console."
+      );
+
+    } finally {
+
+      setResultPdfLoading(false);
+
+      e.target.value = "";
+
+    }
+  };
+  const handleSaveImportedResults = async () => {
+    const user = auth.currentUser;
+
+    if (!user || saving) return;
+
+    if (!resultPdfPreview.length) {
+      alert("No examination results to save.");
+      return;
+    }
+
+    if (!resultPdfAcademicYear.trim()) {
+      alert("Please enter the academic year.");
+      return;
+    }
+
+    // Assign semester from the PDF, registered subject,
+    // or the user's fallback semester selection.
+    const preparedResults = resultPdfPreview.map((item) => {
+      const semesterName =
+        item.semesterName ||
+        resultPdfSemester;
+
+      return {
+        ...item,
+        semesterName,
+        academicYear: resultPdfAcademicYear.trim(),
+      };
+    });
+
+    const missingSemester = preparedResults.find(
+      (item) => !item.semesterName
+    );
+
+    if (missingSemester) {
+      alert(
+        `Please select a semester for ${missingSemester.subjectName}.`
+      );
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const batch = writeBatch(db);
+      const uploadRecord = {
+        fileName: resultPdfName || "Examination Results PDF",
+        uploadedAt: new Date(),
+        source: "pdf",
+      };
+
+      const groups = {};
+
+      preparedResults.forEach((item) => {
+        const key = `${item.semesterName}_${item.academicYear}`;
+
+        if (!groups[key]) {
+          groups[key] = [];
+        }
+
+        groups[key].push({
+          programmeSubjectId: item.programmeSubjectId,
+          subjectName: item.subjectName,
+          creditHours: item.creditHours,
+          result: item.result,
+          gpaValue: item.gpaValue,
+        });
+      });
+
+      const updatedSemesters = [...semesters];
+
+      for (const [key, subjects] of Object.entries(groups)) {
+        const [semesterName, academicYear] = key.split("_");
+
+        const existingSemester = updatedSemesters.find(
+          (item) =>
+            item.semesterName === semesterName &&
+            item.academicYear === academicYear
+        );
+
+        let finalSubjects = [...subjects];
+
+        if (existingSemester) {
+          const existingSubjects = existingSemester.subjects || [];
+
+
+          const subjectMap = new Map(
+            existingSubjects.map((subject) => [
+              subject.subjectName.trim().toLowerCase(),
+              subject,
+            ])
+          );
+
+          // Add or update imported results without duplicates.
+          subjects.forEach((subject) => {
+            const subjectKey = subject.subjectName
+              .trim()
+              .toLowerCase();
+
+            subjectMap.set(subjectKey, {
+              ...subjectMap.get(subjectKey),
+              ...subject,
+            });
+          });
+
+          finalSubjects = Array.from(subjectMap.values());
+
+
+          batch.update(
+            doc(
+              db,
+              "users",
+              user.uid,
+              "semesters",
+              existingSemester.id
+            ),
+            {
+              subjects: finalSubjects,
+
+              // Latest upload information
+              fileName: uploadRecord.fileName,
+              uploadedAt: uploadRecord.uploadedAt,
+              source: "pdf",
+
+              // Preserve previous upload records
+              uploadHistory: [
+                ...(existingSemester.uploadHistory || []),
+                uploadRecord,
+              ],
+
+              updatedAt: serverTimestamp(),
+            }
+          );
+
+          const index = updatedSemesters.findIndex(
+            (item) => item.id === existingSemester.id
+          );
+          updatedSemesters[index] = {
+            ...existingSemester,
+            subjects: finalSubjects,
+            fileName: uploadRecord.fileName,
+            uploadedAt: uploadRecord.uploadedAt,
+            source: "pdf",
+            uploadHistory: [
+              ...(existingSemester.uploadHistory || []),
+              uploadRecord,
+            ],
+          };
+
+        } else {
+          const semesterRef = doc(
+            collection(db, "users", user.uid, "semesters")
+          );
+
+          const semesterDocument = {
+            semesterName,
+            academicYear,
+            subjects: finalSubjects,
+
+            fileName: uploadRecord.fileName,
+            uploadedAt: uploadRecord.uploadedAt,
+            source: "pdf",
+
+            uploadHistory: [uploadRecord],
+
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+
+          batch.set(semesterRef, semesterDocument);
+
+          updatedSemesters.push({
+            id: semesterRef.id,
+            ...semesterDocument,
+            createdAt: new Date(),
+          });
+        }
+      }
+
+      await batch.commit();
+
+      setSemesters(updatedSemesters);
+
+      setResultPdfPreview([]);
+      setResultPdfName("");
+      setResultPdfSemester("");
+      setResultPdfAcademicYear("");
+
+      alert(
+        `${preparedResults.length} examination results saved successfully!`
+      );
+
+    } catch (error) {
+      console.error("Saving imported examination results:", error);
+
+      alert("Unable to save the imported examination results.");
+
+    } finally {
+      setSaving(false);
+    }
+  };
   // Save semester examination results using
   // the student's configured university grading scale.
 
@@ -835,6 +1973,11 @@ function HomePage() {
             gpaValue: Number(selectedGrade.gpaValue),
           };
         }),
+        source: "manual",
+        fileName: "",
+        uploadedAt: null,
+        uploadHistory: [],
+
         createdAt: serverTimestamp(),
       };
 
@@ -871,6 +2014,169 @@ function HomePage() {
       setSaving(false);
     }
   };
+
+
+  const getDateMillis = (value) => {
+    if (!value) return 0;
+
+    if (value?.toDate) {
+      return value.toDate().getTime();
+    }
+
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime())
+      ? 0
+      : date.getTime();
+  };
+
+
+  // =====================================================
+  // SEMESTER PERFORMANCE ANALYSIS
+  // =====================================================
+
+  const performanceData = useMemo(() => {
+
+    const latestResults = new Map();
+
+    semesters.forEach((semester) => {
+
+      const semesterTime = getDateMillis(
+        semester.updatedAt || semester.createdAt
+      );
+
+      (semester.subjects || []).forEach((result) => {
+
+        const key =
+          result.programmeSubjectId ||
+          result.subjectName?.trim().toLowerCase();
+
+        if (!key) return;
+
+        const previous = latestResults.get(key);
+
+        if (
+          !previous ||
+          semesterTime >= previous.semesterTime
+        ) {
+          latestResults.set(key, {
+            ...result,
+            semesterTime,
+            semesterName: semester.semesterName,
+          });
+        }
+
+      });
+
+    });
+
+
+    const subjects = programmeSubjects.map((subject) => {
+
+      const result =
+        latestResults.get(subject.id) ||
+        latestResults.get(
+          subject.subjectName?.trim().toLowerCase()
+        );
+
+      const achievedGpa = result
+        ? Number(result.gpaValue)
+        : null;
+
+      const configuredTarget = gradingScale.find(
+        (grade) =>
+          grade.grade?.toUpperCase() ===
+          subject.targetGrade?.toUpperCase()
+      );
+
+      const targetGpa = Number(
+        subject.targetGpa ??
+        configuredTarget?.gpaValue ??
+        0
+      );
+
+      return {
+        ...subject,
+
+        achievedGpa,
+
+        targetGpa,
+
+        result: result?.result || "",
+
+        hasResult: !!result,
+
+        needsImprovement:
+          !!result &&
+          targetGpa > 0 &&
+          achievedGpa < targetGpa,
+
+      };
+
+    });
+
+
+    const completedSubjects = subjects.filter(
+      (subject) => subject.hasResult
+    );
+
+    const needsImprovement = subjects.filter(
+      (subject) => subject.needsImprovement
+    );
+
+    const highestSubject = [...completedSubjects].sort(
+      (a, b) => b.achievedGpa - a.achievedGpa
+    )[0] || null;
+
+
+    const totalCredits = completedSubjects.reduce(
+      (sum, subject) =>
+        sum + Number(subject.creditHours || 0),
+      0
+    );
+
+    const weightedGpa = totalCredits > 0
+      ? completedSubjects.reduce(
+        (sum, subject) =>
+          sum +
+          subject.achievedGpa *
+          Number(subject.creditHours || 0),
+        0
+      ) / totalCredits
+      : 0;
+
+
+    const progressPercentage = subjects.length
+      ? (completedSubjects.length / subjects.length) * 100
+      : 0;
+
+
+    return {
+
+      subjects,
+
+      completedSubjects,
+
+      needsImprovement,
+
+      highestSubject,
+
+      overallGpa: weightedGpa,
+
+      completedCount: completedSubjects.length,
+
+      totalCount: subjects.length,
+
+      progressPercentage,
+
+    };
+
+  }, [
+    semesters,
+    programmeSubjects,
+    gradingScale,
+  ]);
+
 
   // Add or update a programme subject.
   const handleSubjectSubmit = async (e) => {
@@ -1014,6 +2320,7 @@ function HomePage() {
 
     setProgrammePdfLoading(true);
     setProgrammePdfName(file.name);
+    setProgrammePdfHasSemesters(false);
 
     try {
       const buffer = await file.arrayBuffer();
@@ -1024,17 +2331,11 @@ function HomePage() {
 
       const extractedRows = [];
 
-      for (
-        let pageNumber = 1;
-        pageNumber <= pdf.numPages;
-        pageNumber++
-      ) {
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
         const page = await pdf.getPage(pageNumber);
         const viewport = page.getViewport({ scale: 1 });
-
         const content = await page.getTextContent();
 
-        // Collect every text item with its actual PDF position.
         const positionedItems = content.items
           .filter((item) => item.str?.trim())
           .map((item) => ({
@@ -1043,45 +2344,45 @@ function HomePage() {
             y: viewport.height - item.transform[5],
           }));
 
-        // Subject IDs identify the beginning of each table row.
+        // Find subject ID positions.
         const subjectStarts = positionedItems
           .filter(
             (item) =>
               item.x < 140 &&
-              /^[A-Z]{2,}\d{2,}$/i.test(item.text)
+              /^[A-Z]{2,}\d{2,}[A-Z]?$/i.test(item.text)
           )
           .sort((a, b) => a.y - b.y);
 
-        console.log(
-          "Detected subject IDs:",
-          subjectStarts
-        );
+        console.log("Detected subject IDs:", subjectStarts);
 
         for (let i = 0; i < subjectStarts.length; i++) {
           const current = subjectStarts[i];
-
           const next = subjectStarts[i + 1];
 
-          // Collect text belonging to this subject's row.
+          // Collect all text belonging to the current subject row.
           const rowItems = positionedItems.filter(
             (item) =>
               item.y >= current.y - 1 &&
               (!next || item.y < next.y - 1)
           );
 
-          // Subject name column.
+          // Extract subject name, including wrapped lines.
           const subjectName = rowItems
             .filter(
-              (item) =>
-                item.x >= 140 && item.x < 250
+              (item) => item.x >= 140 && item.x < 250
             )
-            .sort((a, b) => a.y - b.y)
+            .sort((a, b) => {
+              if (Math.abs(a.y - b.y) > 2) {
+                return a.y - b.y;
+              }
+              return a.x - b.x;
+            })
             .map((item) => item.text)
             .join(" ")
             .replace(/\s+/g, " ")
             .trim();
 
-          // Credit column.
+          // Extract credit hours.
           const creditItem = rowItems.find(
             (item) =>
               item.x >= 250 &&
@@ -1089,104 +2390,141 @@ function HomePage() {
               /^\d+(?:\.\d+)?$/.test(item.text)
           );
 
-          // Semester column.
+          // Extract semester number.
           const semesterItem = rowItems.find(
             (item) =>
               item.x >= 320 &&
               /^\d+$/.test(item.text)
           );
 
-          const creditHours = Number(
-            creditItem?.text
-          );
+          const creditHours = Number(creditItem?.text);
 
-          const semesterNumber = Number(
-            semesterItem?.text
-          );
-
-          const semester = semesterOptions.find(
-            (item) =>
-              item.id === `semester-${semesterNumber}`
-          );
-
-          const extractedSubject = {
-            subjectCode: current.text,
-            subjectName,
-            creditHours: String(creditHours),
-            targetGrade: "",
-            semesterNumber: Number.isInteger(semesterNumber)
-              ? semesterNumber
-              : null,
-            semesterId: semester?.id || "",
-          };
-
-          console.log(
-            "Parsed subject:",
-            extractedSubject
-          );
+          const semesterNumber = semesterItem
+            ? Number(semesterItem.text)
+            : null;
 
           if (
             !subjectName ||
             !Number.isFinite(creditHours) ||
-            creditHours <= 0
+            creditHours <= 0 ||
+            creditHours > 30
           ) {
-            console.warn(
-              "Invalid or unsupported subject row:",
-              extractedSubject
-            );
-
+            console.warn("Skipping invalid subject:", current.text);
             continue;
           }
+
+          const extractedSubject = {
+            subjectCode: current.text.toUpperCase(),
+            subjectName,
+            creditHours: String(creditHours),
+            targetGrade: "",
+
+            semesterNumber:
+              Number.isInteger(semesterNumber) && semesterNumber > 0
+                ? semesterNumber
+                : null,
+
+            semesterId:
+              Number.isInteger(semesterNumber) && semesterNumber > 0
+                ? `semester-${semesterNumber}`
+                : "",
+          };
 
           extractedRows.push(extractedSubject);
         }
       }
 
-      // Remove duplicate subject codes.
-      const uniqueRows = extractedRows.filter(
-        (row, index, array) =>
-          array.findIndex(
-            (item) =>
-              item.subjectCode === row.subjectCode
-          ) === index
-      );
+      // Remove duplicate subjects from PDF.
+      // Keep the FIRST occurrence as the original record.
+      const uniqueRows = [];
 
-      console.log(
-        "FINAL EXTRACTED SUBJECTS:",
-        uniqueRows
-      );
+      const seenSubjectNames = new Set();
+      const seenSubjectCodes = new Set();
+
+      extractedRows.forEach((row) => {
+        const normalizedName = row.subjectName
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, " ");
+
+        const normalizedCode = row.subjectCode
+          ?.trim()
+          .toLowerCase();
+
+        // Ignore records without a subject name.
+        if (!normalizedName) return;
+
+        // Skip if the subject name or subject code already exists.
+        if (
+          seenSubjectNames.has(normalizedName) ||
+          (normalizedCode && seenSubjectCodes.has(normalizedCode))
+        ) {
+          console.log(
+            "Duplicate subject skipped:",
+            row.subjectName,
+            row.subjectCode
+          );
+
+          return;
+        }
+
+        // Keep the first original record.
+        seenSubjectNames.add(normalizedName);
+
+        if (normalizedCode) {
+          seenSubjectCodes.add(normalizedCode);
+        }
+
+        uniqueRows.push(row);
+      });
+
+      console.log("Original extracted subjects:", extractedRows.length);
+      console.log("Subjects after removing duplicates:", uniqueRows.length);
+      console.log("FINAL UNIQUE SUBJECTS:", uniqueRows);
+      console.log("FINAL EXTRACTED SUBJECTS:", uniqueRows);
 
       if (!uniqueRows.length) {
         alert(
-          "No subjects were detected. Check the console for PDF column positions and semester configuration."
+          "No subjects were detected. Please check that the PDF contains selectable text and the expected table columns."
         );
         return;
       }
 
+      // Check whether every subject has a semester number.
+      const hasSemesterInformation = uniqueRows.every(
+        (row) =>
+          Number.isInteger(row.semesterNumber) &&
+          row.semesterNumber > 0
+      );
+
       setBulkProgrammeRows(uniqueRows);
 
-      const hasSemesterInformation = uniqueRows.every(
-        (row) => row.semesterNumber !== null
-      );
+      setProgrammePdfHasSemesters(hasSemesterInformation);
 
+      // No general semester selection is needed when
+      // every subject has its own semester.
       setBulkSemesterId("");
 
-      console.log(
-        "PDF contains semester information:",
-        hasSemesterInformation
+      const semesterNumbers = uniqueRows
+        .map((row) => row.semesterNumber)
+        .filter(Number.isInteger);
+      setDetectedProgrammeSemesterCount(
+        Math.max(0, ...semesterNumbers)
       );
 
+      console.log("Semester information detected:", hasSemesterInformation);
+      console.log("Detected semesters:", [...new Set(semesterNumbers)]);
+
       alert(
-        `Successfully detected ${uniqueRows.length} subjects. Please review before saving.`
+        hasSemesterInformation
+          ? `Successfully detected ${uniqueRows.length} subjects and their semester assignments. Please review before saving.`
+          : `Detected ${uniqueRows.length} subjects, but semester information is missing for some or all subjects. Please select a semester before saving.`
       );
 
     } catch (error) {
-      console.error(
-        "Programme PDF extraction error:",
-        error
-      );
+      console.error("Programme PDF extraction error:", error);
 
-      alert("Unable to analyse this PDF.");
+      alert("Unable to analyse this PDF. Please try another PDF.");
 
     } finally {
       setProgrammePdfLoading(false);
@@ -1197,10 +2535,16 @@ function HomePage() {
   const addBulkProgrammeRow = () => {
     setBulkProgrammeRows((prev) => [
       ...prev,
-      { subjectName: "", creditHours: "", targetGpa: "" },
+      {
+        subjectCode: "",
+        subjectName: "",
+        creditHours: "",
+        targetGrade: "",
+        semesterNumber: null,
+        semesterId: "",
+      },
     ]);
   };
-
   // Update a subject row
   const updateBulkProgrammeRow = (index, field, value) => {
     setBulkProgrammeRows((previous) =>
@@ -1225,44 +2569,93 @@ function HomePage() {
 
     if (!user || saving) return;
 
-    const selectedSemester = semesterOptions.find(
-      (semester) => semester.id === bulkSemesterId
-    );
-
-    if (!selectedSemester) {
-      alert("Please select a semester.");
-      return;
-    }
-
-    // Ignore completely empty rows
+    // Prepare subject rows.
     const enteredSubjects = bulkProgrammeRows
       .filter(
         (row) =>
-          row.subjectName.trim() ||
+          row.subjectName?.trim() ||
           row.creditHours !== "" ||
-          row.targetGpa !== ""
+          row.targetGrade !== ""
       )
-      .map((row) => ({
-        subjectName: row.subjectName.trim(),
-        creditHours: Number(row.creditHours),
-        targetGrade: row.targetGrade,
-        rawCreditHours: row.creditHours,
-        rawTargetGpa: row.targetGrade,
-      }));
+      .map((row) => {
+        const semesterNumber =
+          Number(row.semesterNumber) ||
+          null;
+
+        const semesterId =
+          row.semesterId ||
+          (semesterNumber
+            ? `semester-${semesterNumber}`
+            : bulkSemesterId);
+
+        const selectedSemester = semesterOptions.find(
+          (semester) => semester.id === semesterId
+        );
+
+        return {
+          subjectCode: row.subjectCode || "",
+
+          subjectName: row.subjectName?.trim() || "",
+
+          creditHours: Number(row.creditHours),
+
+          rawCreditHours: row.creditHours,
+
+          targetGrade: row.targetGrade || "",
+
+          // Keep the PDF semester if available.
+          semesterNumber:
+            semesterNumber ||
+            Number(semesterId.match(/semester-(\d+)/)?.[1]) ||
+            null,
+
+          semesterId,
+
+          semesterName:
+            selectedSemester?.semesterName ||
+            (semesterNumber
+              ? `Semester ${semesterNumber}`
+              : ""),
+        };
+      });
 
     if (!enteredSubjects.length) {
       alert("Please enter at least one subject.");
       return;
     }
 
-    // Validate every subject
+    // Validate semester assignments.
+    for (let i = 0; i < enteredSubjects.length; i++) {
+      const subject = enteredSubjects[i];
+
+      if (!subject.semesterId || !subject.semesterNumber) {
+        alert(
+          `Please select a semester for Subject ${i + 1}.`
+        );
+        return;
+      }
+
+      if (
+        !programmePdfHasSemesters &&
+        !semesterOptions.some(
+          (semester) => semester.id === subject.semesterId
+        )
+      ) {
+        alert(
+          `Please select a valid semester for Subject ${i + 1}.`
+        );
+        return;
+      }
+    }
+
+    // Validate subject information.
     for (let i = 0; i < enteredSubjects.length; i++) {
       const subject = enteredSubjects[i];
 
       if (
         !subject.subjectName ||
         subject.rawCreditHours === "" ||
-        subject.rawTargetGpa === ""
+        !subject.targetGrade
       ) {
         alert(`Please complete Subject ${i + 1}.`);
         return;
@@ -1273,43 +2666,69 @@ function HomePage() {
         subject.creditHours <= 0 ||
         subject.creditHours > 30
       ) {
-        alert(`Invalid credit hours in Subject ${i + 1}.`);
+        alert(
+          `Invalid credit hours in Subject ${i + 1}.`
+        );
         return;
       }
+
+      const validGrade = gradingScale.some(
+        (item) =>
+          item.grade.toUpperCase() ===
+          subject.targetGrade.toUpperCase()
+      );
+
+      if (!validGrade) {
+        alert(
+          `Please select a valid target grade for Subject ${i + 1}.`
+        );
+        return;
+      }
+    }
+    // Automatically remove duplicate subjects before saving.
+    const seenNames = new Set();
+    const seenCodes = new Set();
+
+    const uniqueSubjects = enteredSubjects.filter((subject) => {
+      const name = subject.subjectName
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, " ");
+
+      const code = subject.subjectCode
+        ?.trim()
+        .toLowerCase();
 
       if (
-        !targetGrade ||
-        !gradingScale.some(
-          (item) => item.grade === targetGrade
-        )
+        seenNames.has(name) ||
+        (code && seenCodes.has(code))
       ) {
-        alert("Please select a valid target grade from your grading scale.");
-        return;
+        console.log("Duplicate skipped during saving:", subject.subjectName);
+        return false;
       }
-    }
-    const rowSemesterId =
-      row.semesterId || bulkSemesterId;
 
-    const rowSemester = semesterOptions.find(
-      (semester) => semester.id === rowSemesterId
+      seenNames.add(name);
+
+      if (code) {
+        seenCodes.add(code);
+      }
+
+      return true;
+    });
+
+    // Continue saving only unique subjects.
+    enteredSubjects.splice(
+      0,
+      enteredSubjects.length,
+      ...uniqueSubjects
     );
 
-    if (!rowSemester) {
-      alert("Please select a valid semester for every subject.");
+    if (!enteredSubjects.length) {
+      alert("No unique subjects available to save.");
       return;
     }
 
-    // Check duplicate names in the new entries
-    const newNames = enteredSubjects.map((subject) =>
-      subject.subjectName.toLowerCase()
-    );
-
-    if (new Set(newNames).size !== newNames.length) {
-      alert("Duplicate subjects found. Please remove duplicate names.");
-      return;
-    }
-
-    // Check existing programme subjects
+    // Check existing programme subjects.
     const existingNames = new Set(
       programmeSubjects.map((subject) =>
         subject.subjectName.trim().toLowerCase()
@@ -1321,7 +2740,9 @@ function HomePage() {
     );
 
     if (duplicate) {
-      alert(`${duplicate.subjectName} already exists in your programme list.`);
+      alert(
+        `${duplicate.subjectName} already exists in your programme list.`
+      );
       return;
     }
 
@@ -1341,18 +2762,25 @@ function HomePage() {
         const subjectRef = doc(subjectCollection);
 
         const subjectDocument = {
-          subjectCode: row.subjectCode || "",
-          subjectName: row.subjectName.trim(),
-          creditHours: Number(row.creditHours),
-          targetGpa: Number(row.targetGpa) || 0,
+          subjectCode: subject.subjectCode,
 
-          semesterId: rowSemester.id,
-          semesterName: rowSemester.semesterName,
+          subjectName: subject.subjectName,
+
+          creditHours: subject.creditHours,
+
+          targetGrade: subject.targetGrade,
+
+          semesterId: subject.semesterId,
+
+          semesterNumber: subject.semesterNumber,
+
+          semesterName: subject.semesterName,
 
           academicYear: student?.academicYear || "",
 
           createdAt: serverTimestamp(),
         };
+
         batch.set(subjectRef, subjectDocument);
 
         return {
@@ -1362,7 +2790,7 @@ function HomePage() {
         };
       });
 
-      // Save all subjects together
+      // Save every subject together.
       await batch.commit();
 
       setProgrammeSubjects((previous) => [
@@ -1370,21 +2798,38 @@ function HomePage() {
         ...newSubjects,
       ]);
 
-      // Reset the form
+      // Reset the form.
       setBulkProgrammeRows([
-        { subjectName: "", creditHours: "", targetGpa: "" },
-        { subjectName: "", creditHours: "", targetGpa: "" },
-        { subjectName: "", creditHours: "", targetGpa: "" },
+        {
+          subjectName: "",
+          creditHours: "",
+          targetGrade: "",
+          subjectCode: "",
+          semesterNumber: null,
+          semesterId: "",
+        },
       ]);
 
       setBulkSemesterId("");
+
+      setProgrammePdfHasSemesters(false);
+
+      setProgrammePdfName("");
+
       setShowSubjectForm(false);
 
-      alert(`${newSubjects.length} subjects saved successfully!`);
+      alert(
+        `${newSubjects.length} programme subjects saved successfully!`
+      );
 
     } catch (error) {
-      console.error("Bulk subject saving error:", error);
+      console.error(
+        "Bulk programme subject saving error:",
+        error
+      );
+
       alert("Unable to save programme subjects.");
+
     } finally {
       setSaving(false);
     }
@@ -1401,38 +2846,428 @@ function HomePage() {
 
     setShowSubjectForm(true);
   };
-  // Delete a programme subject.
+
+  // =====================================
+  // PROGRAMME SUBJECT MULTIPLE SELECTION
+  // =====================================
+
+  // Select or deselect one subject.
+  const toggleProgrammeSubjectSelection = (subjectId) => {
+    setSelectedProgrammeSubjectIds((previous) =>
+      previous.includes(subjectId)
+        ? previous.filter((id) => id !== subjectId)
+        : [...previous, subjectId]
+    );
+  };
+
+  // Select or deselect all currently filtered subjects.
+  const toggleSelectAllProgrammeSubjects = () => {
+    const visibleIds = filteredProgrammeSubjects.map(
+      (subject) => subject.id
+    );
+
+    const allSelected =
+      visibleIds.length > 0 &&
+      visibleIds.every((id) =>
+        selectedProgrammeSubjectIds.includes(id)
+      );
+
+    setSelectedProgrammeSubjectIds((previous) =>
+      allSelected
+        ? previous.filter((id) => !visibleIds.includes(id))
+        : [...new Set([...previous, ...visibleIds])]
+    );
+  };
+
+  // Clear selection.
+  const clearProgrammeSubjectSelection = () => {
+    setSelectedProgrammeSubjectIds([]);
+  };
+
+
+  // =====================================
+  // DELETE PROGRAMME SUBJECTS + RESULTS
+  // =====================================
+
+  const deleteProgrammeSubjectsAndResults = async (
+    subjectsToDelete,
+    user
+  ) => {
+    const deletedIds = new Set(
+      subjectsToDelete.map((subject) => subject.id)
+    );
+
+    const deletedNames = new Set(
+      subjectsToDelete.map((subject) =>
+        subject.subjectName?.trim().toLowerCase()
+      )
+    );
+
+    // Prepare Firestore operations.
+    const operations = [];
+
+    // Delete programme subject documents.
+    subjectsToDelete.forEach((subject) => {
+      operations.push((batch) => {
+        batch.delete(
+          doc(
+            db,
+            "users",
+            user.uid,
+            "programmeSubjects",
+            subject.id
+          )
+        );
+      });
+    });
+
+    // Remove associated examination results from semesters.
+    const updatedSemesters = semesters.map((semester) => {
+      const existingResults = semester.subjects || [];
+
+      const remainingResults = existingResults.filter((result) => {
+        const matchesId =
+          result.programmeSubjectId &&
+          deletedIds.has(result.programmeSubjectId);
+
+        const matchesName = deletedNames.has(
+          result.subjectName?.trim().toLowerCase()
+        );
+
+        return !matchesId && !matchesName;
+      });
+
+      if (remainingResults.length !== existingResults.length) {
+        operations.push((batch) => {
+          batch.update(
+            doc(
+              db,
+              "users",
+              user.uid,
+              "semesters",
+              semester.id
+            ),
+            {
+              subjects: remainingResults,
+              updatedAt: serverTimestamp(),
+            }
+          );
+        });
+
+        return {
+          ...semester,
+          subjects: remainingResults,
+        };
+      }
+
+      return semester;
+    });
+
+    // Commit in safe chunks.
+    for (let i = 0; i < operations.length; i += 450) {
+      const batch = writeBatch(db);
+
+      operations
+        .slice(i, i + 450)
+        .forEach((operation) => operation(batch));
+
+      await batch.commit();
+    }
+
+    // Update React states after Firestore succeeds.
+    setProgrammeSubjects((previous) =>
+      previous.filter((subject) => !deletedIds.has(subject.id))
+    );
+
+    setSemesters(updatedSemesters);
+
+    setSelectedProgrammeSubjectIds((previous) =>
+      previous.filter((id) => !deletedIds.has(id))
+    );
+
+    // Clear stale selection if all subjects were deleted.
+    if (programmeSubjects.length === subjectsToDelete.length) {
+      setSelectedProgrammeSubjectIds([]);
+    }
+  };
+
+
   const handleDeleteSubject = async (subjectId) => {
     const user = auth.currentUser;
 
-    if (!user) return;
+    if (!user || saving) return;
+
+    const subject = programmeSubjects.find(
+      (item) => item.id === subjectId
+    );
+
+    if (!subject) return;
 
     const confirmed = window.confirm(
-      "Are you sure you want to delete this programme subject?"
+      `Delete ${subject.subjectName} and its associated examination results?`
     );
 
     if (!confirmed) return;
 
+    setSaving(true);
+
     try {
-      await deleteDoc(
-        doc(
-          db,
-          "users",
-          user.uid,
-          "programmeSubjects",
-          subjectId
-        )
+      await deleteProgrammeSubjectsAndResults(
+        [subject],
+        user
       );
 
-      setProgrammeSubjects((previous) =>
-        previous.filter((subject) => subject.id !== subjectId)
+      alert(
+        `${subject.subjectName} and its examination results deleted successfully!`
       );
-
-      alert("Programme subject deleted successfully!");
 
     } catch (error) {
       console.error("Subject deletion error:", error);
-      alert("Unable to delete programme subject.");
+
+      alert("Unable to delete subject data.");
+
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBulkDeleteSubjects = async () => {
+    const user = auth.currentUser;
+
+    if (!user || saving) return;
+
+    const selectedSubjects = programmeSubjects.filter(
+      (subject) =>
+        selectedProgrammeSubjectIds.includes(subject.id)
+    );
+
+    if (!selectedSubjects.length) {
+      alert("Please select at least one subject.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `You are about to permanently delete ${selectedSubjects.length} subjects and their associated examination results. Continue?`
+    );
+
+    if (!confirmed) return;
+
+    setSaving(true);
+
+    try {
+      await deleteProgrammeSubjectsAndResults(
+        selectedSubjects,
+        user
+      );
+
+      alert(
+        `${selectedSubjects.length} subjects and their associated examination results deleted successfully!`
+      );
+
+    } catch (error) {
+      console.error("Bulk deletion error:", error);
+
+      alert(
+        "Unable to delete all subject data. Please check Firestore and refresh."
+      );
+
+    } finally {
+      setSaving(false);
+    }
+  };
+  // =====================================
+  // OPEN BULK EDIT MODAL
+  // =====================================
+
+  const handleOpenBulkSubjectEdit = () => {
+    const selectedSubjects = programmeSubjects.filter(
+      (subject) =>
+        selectedProgrammeSubjectIds.includes(subject.id)
+    );
+
+    if (!selectedSubjects.length) {
+      alert("Please select at least one subject.");
+      return;
+    }
+
+    setBulkEditRows(
+      selectedSubjects.map((subject) => ({
+        id: subject.id,
+        subjectName: subject.subjectName || "",
+        creditHours: String(subject.creditHours ?? ""),
+        targetGrade: subject.targetGrade || "",
+        targetGpa: String(subject.targetGpa ?? ""),
+        semesterId:
+          subject.semesterId ||
+          (subject.semesterNumber
+            ? `semester-${subject.semesterNumber}`
+            : ""),
+      }))
+    );
+
+    setShowBulkSubjectEdit(true);
+  };
+
+
+  // =====================================
+  // UPDATE BULK EDIT ROW
+  // =====================================
+
+  const updateBulkEditRow = (index, field, value) => {
+    setBulkEditRows((previous) =>
+      previous.map((row, i) =>
+        i === index
+          ? { ...row, [field]: value }
+          : row
+      )
+    );
+  };
+
+
+  // =====================================
+  // SAVE BULK EDITED SUBJECTS
+  // =====================================
+
+  const handleBulkSubjectEditSubmit = async (e) => {
+    e.preventDefault();
+
+    const user = auth.currentUser;
+
+    if (!user || bulkSubjectSaving) return;
+
+    if (!bulkEditRows.length) {
+      alert("No subjects selected.");
+      return;
+    }
+
+    // Validate all rows before saving.
+    for (const subject of bulkEditRows) {
+      const creditHours = Number(subject.creditHours);
+      const targetGpa = Number(subject.targetGpa);
+
+      if (!subject.subjectName.trim()) {
+        alert("Every subject must have a name.");
+        return;
+      }
+
+      if (
+        !Number.isFinite(creditHours) ||
+        creditHours <= 0 ||
+        creditHours > 30
+      ) {
+        alert(`Enter valid credits for ${subject.subjectName}.`);
+        return;
+      }
+
+      if (
+        subject.targetGpa === "" ||
+        !Number.isFinite(targetGpa) ||
+        targetGpa < 0 ||
+        targetGpa > 4
+      ) {
+        alert(`Enter a valid target GPA for ${subject.subjectName}.`);
+        return;
+      }
+
+      if (
+        !semesterOptions.some(
+          (semester) => semester.id === subject.semesterId
+        )
+      ) {
+        alert(`Select a semester for ${subject.subjectName}.`);
+        return;
+      }
+    }
+
+    // Check duplicate subject names.
+    const names = bulkEditRows.map((subject) =>
+      subject.subjectName.trim().toLowerCase()
+    );
+
+    const existingNames = programmeSubjects
+      .filter(
+        (subject) =>
+          !selectedProgrammeSubjectIds.includes(subject.id)
+      )
+      .map((subject) => subject.subjectName.trim().toLowerCase());
+
+    if (new Set(names).size !== names.length) {
+      alert("Selected subjects cannot have duplicate names.");
+      return;
+    }
+
+    if (names.some((name) => existingNames.includes(name))) {
+      alert("A subject with this name already exists.");
+      return;
+    }
+
+    setBulkSubjectSaving(true);
+
+    try {
+      const batch = writeBatch(db);
+
+      const updatedSubjects = bulkEditRows.map((subject) => {
+        const selectedSemester = semesterOptions.find(
+          (semester) => semester.id === subject.semesterId
+        );
+
+        const subjectDocument = {
+          subjectName: subject.subjectName.trim(),
+          creditHours: Number(subject.creditHours),
+          targetGrade: subject.targetGrade || "",
+          targetGpa: Number(Number(subject.targetGpa).toFixed(2)),
+          semesterId: selectedSemester.id,
+          semesterName: selectedSemester.semesterName,
+          academicYear: selectedSemester.academicYear || "",
+          updatedAt: serverTimestamp(),
+        };
+
+        batch.update(
+          doc(
+            db,
+            "users",
+            user.uid,
+            "programmeSubjects",
+            subject.id
+          ),
+          subjectDocument
+        );
+
+        return {
+          id: subject.id,
+          ...subjectDocument,
+        };
+      });
+
+      await batch.commit();
+
+      setProgrammeSubjects((previous) =>
+        previous.map((subject) => {
+          const updated = updatedSubjects.find(
+            (item) => item.id === subject.id
+          );
+
+          return updated
+            ? { ...subject, ...updated }
+            : subject;
+        })
+      );
+
+      setShowBulkSubjectEdit(false);
+      setBulkEditRows([]);
+      setSelectedProgrammeSubjectIds([]);
+
+      alert(
+        `${updatedSubjects.length} programme subjects updated successfully!`
+      );
+
+    } catch (error) {
+      console.error("Bulk subject update error:", error);
+
+      alert("Unable to update selected subjects.");
+
+    } finally {
+      setBulkSubjectSaving(false);
     }
   };
 
@@ -1896,6 +3731,39 @@ function HomePage() {
       e.target.value = "";
     }
   };
+  // =====================================
+  // EXAMINATION RESULTS UPLOAD HISTORY
+  // =====================================
+  const resultUploadHistory = useMemo(() => {
+    const uploadMap = new Map();
+
+    semesters.forEach((semester) => {
+      const history = semester.uploadHistory || [];
+
+      history.forEach((upload) => {
+        if (!upload.fileName) return;
+
+        const uploadedTime = getDateMillis(upload.uploadedAt);
+
+        // Identify the same PDF uploaded at the same time
+        const uniqueKey = `${upload.fileName}_${uploadedTime}`;
+
+        if (!uploadMap.has(uniqueKey)) {
+          uploadMap.set(uniqueKey, {
+            id: uniqueKey,
+            fileName: upload.fileName,
+            uploadedAt: upload.uploadedAt,
+            source: upload.source,
+            uploadedTime,
+          });
+        }
+      });
+    });
+
+    return Array.from(uploadMap.values()).sort(
+      (a, b) => b.uploadedTime - a.uploadedTime
+    );
+  }, [semesters]);
 
   // Edit extracted module before importing.
   const updateExtractedModule = (index, field, value) => {
@@ -2267,7 +4135,7 @@ function HomePage() {
         <nav className="cm-sidebar-nav">
           <a href="#overview" className="active">▦ Dashboard</a>
           <a href="#performance">◉ Academic Performance</a>
-          <a href="#subjects">▤ My Subjects</a>
+          <a href="#subjects">▤ My Subjects & Semesters</a>
           <a href="#grading-system">⚙ My Grading System</a>
           <a href="#modules">▣ My Modules</a>
           <a href="#semesters">▣ Semester Results</a>
@@ -2317,6 +4185,153 @@ function HomePage() {
               </span>
             </button>
 
+            {/* =====================================
+    EXAM NOTIFICATION BELL
+===================================== */}
+
+            <div className="cm-notification-wrapper">
+
+              <button
+                type="button"
+                className="cm-notification-button"
+                onClick={() =>
+                  setShowNotifications(prev => !prev)
+                }
+                aria-label="View notifications"
+                aria-expanded={showNotifications}
+                title="Notifications"
+              >
+
+                <span className="cm-bell-icon">
+                  🔔
+                </span>
+
+                {unreadNotificationCount > 0 && (
+
+                  <span className="cm-notification-badge">
+                    {unreadNotificationCount > 99
+                      ? "99+"
+                      : unreadNotificationCount
+                    }
+                  </span>
+
+                )}
+
+              </button>
+
+
+              {showNotifications && (
+
+                <div className="cm-notification-dropdown">
+
+                  <div className="cm-notification-heading">
+
+                    <div>
+                      <h3>Notifications</h3>
+
+                      <p>
+                        Your examination reminders
+                      </p>
+                    </div>
+
+                    <span>
+                      {unreadNotificationCount} unread
+                    </span>
+
+                  </div>
+
+
+                  <div className="cm-notification-list">
+
+                    {notifications.length > 0 ? (
+
+                      notifications.map(notification => {
+
+                        const examDate =
+                          notification.examAt?.toDate
+                            ? notification.examAt.toDate()
+                            : new Date(notification.examAt);
+
+                        return (
+
+                          <div
+                            key={notification.id}
+                            className={`cm-notification-item ${notification.read
+                              ? "read"
+                              : "unread"
+                              }`}
+                          >
+
+                            <div className="cm-notification-icon">
+                              📚
+                            </div>
+
+                            <div className="cm-notification-content">
+
+                              <strong>
+                                {notification.title}
+                              </strong>
+
+                              <p>
+                                {notification.message}
+                              </p>
+
+                              <small>
+                                {examDate.toLocaleString()}
+                              </small>
+
+                              {notification.location && (
+                                <small>
+                                  Location: {notification.location}
+                                </small>
+                              )}
+
+                              {!notification.read && (
+
+                                <button
+                                  className="cm-mark-read"
+                                  onClick={() =>
+                                    markNotificationAsRead(
+                                      notification.id
+                                    )
+                                  }
+                                >
+                                  Mark as read
+                                </button>
+
+                              )}
+
+                            </div>
+
+                          </div>
+
+                        );
+
+                      })
+
+                    ) : (
+
+                      <div className="cm-notification-empty">
+
+                        <span>🔔</span>
+
+                        <strong>No notifications yet</strong>
+
+                        <p>
+                          Your examination reminders will appear here.
+                        </p>
+
+                      </div>
+
+                    )}
+
+                  </div>
+
+                </div>
+
+              )}
+
+            </div>
             {/* STUDENT PROFILE */}
             <button
               className="cm-top-profile"
@@ -2668,21 +4683,117 @@ function HomePage() {
             </button>
           </div>
 
-          {/* SUBJECT SEARCH */}
-          <div className="cm-search-box">
-            <input
-              type="text"
-              placeholder="Search programme subjects..."
-              value={programmeSubjectSearch}
-              onChange={(e) => setProgrammeSubjectSearch(e.target.value)}
-            />
+          {/* MULTIPLE SUBJECT ACTIONS */}
+
+          {selectedProgrammeSubjectIds.length > 0 && (
+            <div className="cm-bulk-subject-toolbar">
+
+              <div className="cm-bulk-selection-info">
+                <strong>
+                  {selectedProgrammeSubjectIds.length} subjects selected
+                </strong>
+
+                <button
+                  type="button"
+                  onClick={clearProgrammeSubjectSelection}
+                >
+                  Clear selection
+                </button>
+              </div>
+
+              <div className="cm-bulk-subject-actions">
+
+                <button
+                  type="button"
+                  className="cm-edit-btn"
+                  onClick={handleOpenBulkSubjectEdit}
+                  disabled={saving || bulkSubjectSaving}
+                >
+                  Edit Selected
+                </button>
+
+                <button
+                  type="button"
+                  className="cm-module-delete"
+                  onClick={handleBulkDeleteSubjects}
+                  disabled={saving || bulkSubjectSaving}
+                >
+                  Delete Selected ({selectedProgrammeSubjectIds.length})
+                </button>
+
+              </div>
+
+            </div>
+          )}
+          {/* SUBJECT SEARCH AND SEMESTER FILTER */}
+
+          <div className="cm-programme-filter-bar">
+
+            <div className="cm-search-box">
+              <input
+                type="text"
+                placeholder="Search programme subjects..."
+                value={programmeSubjectSearch}
+                onChange={(e) =>
+                  setProgrammeSubjectSearch(e.target.value)
+                }
+              />
+            </div>
+
+            <div className="cm-programme-semester-filter">
+
+              <select
+                value={programmeSemesterFilter}
+                onChange={(e) =>
+                  setProgrammeSemesterFilter(e.target.value)
+                }
+              >
+
+                <option value="all">All Semesters</option>
+
+                {semesterOptions.map((semester) => (
+                  <option
+                    key={semester.id}
+                    value={semester.id}
+                  >
+                    {semester.semesterName}
+                  </option>
+                ))}
+
+                <option value="unassigned">
+                  Unassigned
+                </option>
+
+              </select>
+
+            </div>
+
           </div>
 
+
+          {/* PROGRAMME SUBJECT TABLE */}
+
           <div className="cm-table-wrap cm-list-scroll">
+
             <table className="cm-table">
+
               <thead>
                 <tr>
+                  <th className="cm-select-column">
+                    <input
+                      type="checkbox"
+                      checked={
+                        filteredProgrammeSubjects.length > 0 &&
+                        filteredProgrammeSubjects.every((subject) =>
+                          selectedProgrammeSubjectIds.includes(subject.id)
+                        )
+                      }
+                      onChange={toggleSelectAllProgrammeSubjects}
+                      aria-label="Select all visible subjects"
+                    />
+                  </th>
                   <th>Subject Name</th>
+                  <th>Semester</th>
                   <th>Target Grade</th>
                   <th>Achieved GPA</th>
                   <th>Credits</th>
@@ -2693,46 +4804,111 @@ function HomePage() {
               </thead>
 
               <tbody>
+
                 {filteredProgrammeSubjects.map((subject) => {
-                  const result = allResults.find(
-                    (item) =>
-                      item.subjectName?.trim().toLowerCase() ===
-                      subject.subjectName?.trim().toLowerCase()
-                  );
+
+                  const result = allResults
+                    .filter(
+                      (item) =>
+                        item.subjectName?.trim().toLowerCase() ===
+                        subject.subjectName?.trim().toLowerCase()
+                    )
+                    .sort((a, b) => {
+                      const dateA = a.createdAt?.toDate
+                        ? a.createdAt.toDate().getTime()
+                        : 0;
+
+                      const dateB = b.createdAt?.toDate
+                        ? b.createdAt.toDate().getTime()
+                        : 0;
+
+                      return dateB - dateA;
+                    })[0];
+
+                  const semesterNumber =
+                    subject.semesterNumber ||
+                    Number(
+                      subject.semesterId?.match(/semester-(\d+)/)?.[1]
+                    );
+
+                  const semesterName =
+                    subject.semesterName ||
+                    (semesterNumber
+                      ? `Semester ${semesterNumber}`
+                      : "Unassigned");
 
                   return (
-                    <tr key={subject.id}>
-                      <td>{subject.subjectName}</td>
 
+                    <tr
+                      key={subject.id}
+                      className={
+                        selectedProgrammeSubjectIds.includes(subject.id)
+                          ? "cm-selected-subject-row"
+                          : ""
+                      }
+                    >
+                      <td className="cm-select-column">
+                        <input
+                          type="checkbox"
+                          checked={selectedProgrammeSubjectIds.includes(subject.id)}
+                          onChange={() =>
+                            toggleProgrammeSubjectSelection(subject.id)
+                          }
+                          aria-label={`Select ${subject.subjectName}`}
+                        />
+                      </td>
+
+                      {/* SUBJECT NAME */}
+                      <td>
+                        <strong>{subject.subjectName}</strong>
+                      </td>
+
+                      {/* SEMESTER */}
+                      <td>
+                        <span className="cm-subject-semester">
+                          {semesterName}
+                        </span>
+                      </td>
+
+                      {/* TARGET GRADE */}
                       <td>
                         {subject.targetGrade || "Not set"}
                       </td>
 
-                      <td>
-                        {Number(subject.creditHours || 0).toFixed(1)}
-                      </td>
-
+                      {/* ACHIEVED GPA */}
                       <td>
                         {result
                           ? Number(result.gpaValue).toFixed(2)
                           : "Not entered"}
                       </td>
 
+                      {/* CREDIT HOURS */}
+                      <td>
+                        {Number(subject.creditHours || 0).toFixed(1)}
+                      </td>
+
+                      {/* ACTUAL RESULT GRADE */}
                       <td>
                         {result?.result || "Not entered"}
                       </td>
+
+                      {/* STATUS */}
                       <td>
                         <span
                           className={
-                            result ? "cm-status-done" : "cm-status-pending"
+                            result
+                              ? "cm-status-done"
+                              : "cm-status-pending"
                           }
                         >
                           {result ? "Completed" : "Pending"}
                         </span>
                       </td>
 
+                      {/* ACTIONS */}
                       <td>
                         <div className="cm-action-buttons">
+
                           <button
                             type="button"
                             className="cm-edit-btn"
@@ -2748,12 +4924,17 @@ function HomePage() {
                           >
                             Delete
                           </button>
+
                         </div>
                       </td>
+
                     </tr>
+
                   );
                 })}
+
               </tbody>
+
             </table>
 
             {!filteredProgrammeSubjects.length && (
@@ -2761,6 +4942,7 @@ function HomePage() {
                 No programme subjects found.
               </p>
             )}
+
           </div>
         </section>
 
@@ -2774,313 +4956,722 @@ function HomePage() {
               <h3>My Subjects & Semesters</h3>
 
               <p>
-                View your subjects semester by semester and upload
-                lecture notes for each subject.
+                Explore your semester structure, subject distribution,
+                credit weighting and academic workload.
               </p>
             </div>
           </div>
 
-          {/* SUBJECT SEARCH AND SEMESTER FILTER */}
-          <div className="cm-semester-filter-bar">
+          {/* ==========================================
+    SEMESTER ANALYTICS OVERVIEW
+========================================== */}
 
-            {/* Search subjects */}
-            <div className="cm-semester-search">
-              <span className="cm-search-icon">⌕</span>
+          <div className="cm-semester-analytics">
 
-              <input
-                type="text"
-                placeholder="Search subjects by name..."
-                value={subjectModuleSearch}
-                onChange={(e) => setSubjectModuleSearch(e.target.value)}
-              />
+            {/* SUMMARY CARDS */}
 
-              {subjectModuleSearch && (
-                <button
-                  type="button"
-                  className="cm-clear-search"
-                  onClick={() => setSubjectModuleSearch("")}
-                  aria-label="Clear search"
-                >
-                  ×
-                </button>
-              )}
-            </div>
+            <div className="cm-analytics-summary">
 
-            {/* Filter by semester */}
-            <div className="cm-semester-filter">
+              <div className="cm-analytics-card">
+                <span className="cm-analytics-icon">🎓</span>
+                <div>
+                  <h3>{semesterAnalytics.totalSemesters}</h3>
+                  <p>Total Semesters</p>
+                </div>
+              </div>
 
-              <span>Filter:</span>
+              <div className="cm-analytics-card">
+                <span className="cm-analytics-icon">📚</span>
+                <div>
+                  <h3>{semesterAnalytics.totalSubjects}</h3>
+                  <p>Total Subjects</p>
+                </div>
+              </div>
 
-              <select
-                value={selectedSemesterFilter}
-                onChange={(e) =>
-                  setSelectedSemesterFilter(e.target.value)
-                }
-              >
-                <option value="all">All Semesters</option>
+              <div className="cm-analytics-card">
+                <span className="cm-analytics-icon">⚖️</span>
+                <div>
+                  <h3>{semesterAnalytics.totalCredits.toFixed(1)}</h3>
+                  <p>Total Credit Hours</p>
+                </div>
+              </div>
 
-                {semesterOptions.map((semester) => (
-                  <option key={semester.id} value={semester.id}>
-                    {semester.semesterName}
-                  </option>
-                ))}
-
-                {programmeSubjects.some((subject) => !subject.semesterId) && (
-                  <option value="unassigned">
-                    Unassigned Subjects
-                  </option>
-                )}
-              </select>
+              <div className="cm-analytics-card">
+                <span className="cm-analytics-icon">📊</span>
+                <div>
+                  <h3>
+                    {semesterAnalytics.mostSubjectsSemester?.subjectCount || 0}
+                  </h3>
+                  <p>Most Subjects in a Semester</p>
+                </div>
+              </div>
 
             </div>
 
-          </div>
-          {/* PROGRAMME SUBJECTS AND LECTURE MATERIALS */}
 
-          {/* SUBJECTS GROUPED BY SEMESTER */}
+            {/* SEMESTER BAR CHART */}
 
-          <div className="cm-semester-subject-groups">
+            <div className="cm-analytics-panel">
 
-            {visibleSemesterGroups.map((semester) => (
+              <div className="cm-analytics-panel-heading">
+                <div>
+                  <h3>Semester Subject Distribution</h3>
+                  <p>
+                    Compare the number of subjects in each semester.
+                  </p>
+                </div>
+                <span>📈</span>
+              </div>
 
-              <div className="cm-semester-subject-section" key={semester.id}>
+              {semesterAnalytics.semesterData.length > 0 ? (
 
-                <div className="cm-semester-subject-heading">
-                  <div>
-                    <h3>{semester.title}</h3>
+                <div className="cm-semester-chart">
 
-                    {semester.academicYear && (
-                      <p>Academic Year: {semester.academicYear}</p>
-                    )}
-                  </div>
+                  {semesterAnalytics.semesterData.map((semester) => (
 
-                  <span>
-                    {semester.subjects.length} Subjects
-                  </span>
+                    <div
+                      className="cm-chart-row"
+                      key={semester.id}
+                    >
+
+                      <div className="cm-chart-label">
+                        {semester.semesterName}
+                      </div>
+
+                      <div className="cm-chart-track">
+
+                        <div
+                          className="cm-chart-bar"
+                          style={{
+                            width: `${(semester.subjectCount /
+                              semesterAnalytics.maxSubjects) * 100
+                              }%`
+                          }}
+                        />
+
+                      </div>
+
+                      <strong className="cm-chart-value">
+                        {semester.subjectCount}
+                      </strong>
+
+                    </div>
+
+                  ))}
+
                 </div>
 
-                {semester.subjects.length > 0 ? (
+              ) : (
 
-                  <div className="cm-subject-material-grid">
+                <p className="cm-empty">
+                  Register your semesters to view the chart.
+                </p>
 
-                    {semester.subjects.map((subject) => {
+              )}
 
-                      const materials = lectureMaterials[subject.id] || [];
+              {semesterAnalytics.mostSubjectsSemester &&
+                semesterAnalytics.totalSubjects > 0 && (
 
-                      return (
-                        <div
-                          className="cm-subject-material-card"
-                          key={subject.id}
-                        >
-
-                          <div className="cm-subject-material-header">
-
-                            <div>
-                              <h4>{subject.subjectName}</h4>
-
-                              <p>
-                                Target GPA:{" "}
-                                {Number(subject.targetGpa || 0).toFixed(2)}
-                              </p>
-                            </div>
-
-                            <span className="cm-material-count">
-                              {materials.length} Files
-                            </span>
-
-                          </div>
-
-                          {/* UPLOAD LECTURE NOTES */}
-
-                          <label className="cm-material-upload-btn">
-
-                            {uploadingSubjectId === subject.id
-                              ? "Uploading..."
-                              : "+ Upload Lecture Notes"}
-
-                            <input
-                              type="file"
-                              hidden
-                              disabled={uploadingSubjectId === subject.id}
-                              accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.jpg,.jpeg,.png"
-                              onChange={(e) => handleLectureUpload(e, subject)}
-                            />
-
-                          </label>
-
-                          {/* UPLOADED MATERIALS */}
-
-                          <div className="cm-material-list">
-
-                            {materials.map((material) => (
-
-                              <div
-                                className="cm-material-item"
-                                key={material.id}
-                              >
-
-                                <div className="cm-material-file-info">
-
-                                  <span>📄</span>
-
-                                  <div>
-                                    <strong>{material.fileName}</strong>
-
-                                    <small>
-                                      {(material.fileSize / 1024).toFixed(1)} KB
-                                    </small>
-                                  </div>
-
-                                </div>
-
-                                <div className="cm-material-actions">
-
-                                  <a
-                                    href={material.downloadURL}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                  >
-                                    Open
-                                  </a>
-
-                                  <a
-                                    href={material.downloadURL}
-                                    download={material.fileName}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                  >
-                                    Download
-                                  </a>
-
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleDeleteLectureMaterial(
-                                        subject.id,
-                                        material
-                                      )
-                                    }
-                                  >
-                                    Delete
-                                  </button>
-
-                                </div>
-
-                              </div>
-
-                            ))}
-
-                            {!materials.length && (
-                              <p className="cm-empty">
-                                No lecture materials uploaded yet.
-                              </p>
-                            )}
-
-                          </div>
-
-                        </div>
-                      );
-
-                    })}
-
+                  <div className="cm-chart-insight">
+                    <span>💡</span>
+                    <p>
+                      <strong>
+                        {semesterAnalytics.mostSubjectsSemester.semesterName}
+                      </strong>
+                      {" "}has the highest subject count with{" "}
+                      <strong>
+                        {semesterAnalytics.mostSubjectsSemester.subjectCount}
+                      </strong>
+                      {" "}subjects.
+                    </p>
                   </div>
-
-                ) : (
-
-                  <p className="cm-empty">
-                    No subjects added to this semester yet.
-                  </p>
 
                 )}
 
+            </div>
+
+
+            {/* CREDIT WEIGHTING */}
+
+            <div className="cm-analytics-panel">
+
+              <div className="cm-analytics-panel-heading">
+                <div>
+                  <h3>Subject Credit Weighting</h3>
+                  <p>
+                    Understand how much each subject contributes
+                    to your cumulative GPA calculation.
+                  </p>
+                </div>
+                <span>⚖️</span>
               </div>
 
-            ))}
+              {semesterAnalytics.weightedSubjects.length > 0 ? (
 
-            {!visibleSemesterGroups.length && (
-              <div className="cm-semester-no-results">
-                <span>🔍</span>
+                <div className="cm-credit-weight-list">
 
-                <h4>No matching subjects found</h4>
+                  {semesterAnalytics.weightedSubjects.map((subject) => (
 
-                <p>
-                  Try another subject name or select a different semester.
+                    <div
+                      className="cm-credit-weight-item"
+                      key={subject.id}
+                    >
+
+                      <div className="cm-credit-weight-info">
+
+                        <div>
+                          <strong>{subject.subjectName}</strong>
+
+                          <small>
+                            {subject.credits} Credit Hours
+                          </small>
+                        </div>
+
+                        <div className="cm-credit-weight-values">
+                          <strong>
+                            {subject.weight.toFixed(1)}%
+                          </strong>
+
+                          <small>
+                            {subject.achievedGpa !== null
+                              ? `Achieved GPA: ${subject.achievedGpa.toFixed(2)}`
+                              : "Result not entered"}
+                          </small>
+                        </div>
+
+                      </div>
+
+                      <div className="cm-credit-weight-track">
+
+                        <div
+                          className="cm-credit-weight-bar"
+                          style={{
+                            width: `${subject.weight}%`
+                          }}
+                        />
+
+                      </div>
+
+                    </div>
+
+                  ))}
+
+                </div>
+
+              ) : (
+
+                <p className="cm-empty">
+                  Add subjects and credit hours to view their GPA weighting.
                 </p>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSubjectModuleSearch("");
-                    setSelectedSemesterFilter("all");
-                  }}
-                >
-                  Clear Search & Filter
-                </button>
+              )}
+
+              <div className="cm-credit-weight-note">
+                <strong>How is the weighting calculated?</strong>
+
+                <p>
+                  Subject credit hours divided by total programme
+                  credit hours, multiplied by 100.
+                </p>
+
+                <p>
+                  Subjects with more credits have a greater influence
+                  on your cumulative GPA.
+                </p>
               </div>
-            )}
+
+            </div>
+
           </div>
         </section>
 
-        {/* SEMESTER RESULTS */}
+        {/* SEMESTER RESULTS - PDF UPLOAD ONLY */}
         <section className="cm-panel cm-section-panel" id="semesters">
 
           <div className="cm-panel-heading">
             <div>
-              <h3>Semester Examination Results</h3>
-              <p>Your saved examination results.</p>
+              <h3>Examination Results</h3>
+              <p>Upload and manage your university examination results.</p>
             </div>
-
-            <button
-              className="cm-primary-btn"
-              disabled={!gradingScale.length}
-              onClick={() => setShowSemesterForm(true)}
-            >
-              + Add Semester Results
-            </button>
           </div>
 
-          {semesters.length === 0 ? (
-            <div className="cm-empty-state">
-              <span>📚</span>
-              <h3>No semester results yet</h3>
-              <p>Add your examination results to calculate your GPA and track your performance.</p>
-              <button
-                className="cm-primary-btn"
-                disabled={!gradingScale.length}
-                onClick={() => setShowSemesterForm(true)}
-              >
-                + Add Your First Results
-              </button>
+          {/* EXAMINATION RESULTS PDF UPLOAD */}
+
+          <div className="cm-results-pdf-upload">
+
+            <div className="cm-results-pdf-info">
+
+              <span className="cm-results-pdf-icon">📄</span>
+
+              <div>
+                <h4>Upload Examination Results PDF</h4>
+
+                <p>
+                  Upload your university examination results PDF.
+                  CampusMate will automatically identify subjects,
+                  detect grades and calculate GPA using your
+                  university grading scale.
+                </p>
+              </div>
+
+            </div>
+
+            <label className="cm-results-upload-button">
+
+              {resultPdfLoading
+                ? "Analysing Results PDF..."
+                : "+ Upload Results PDF"}
+
+              <input
+                type="file"
+                accept=".pdf,application/pdf"
+                hidden
+                disabled={resultPdfLoading}
+                onChange={handleExamResultsPdfUpload}
+              />
+
+            </label>
+
+            {resultPdfName && (
+              <small>Selected: {resultPdfName}</small>
+            )}
+
+          </div>
+
+
+          {/* EXTRACTED RESULTS PREVIEW */}
+
+          {resultPdfPreview.length > 0 && (
+
+            <div className="cm-results-preview">
+
+              <div className="cm-results-preview-heading">
+
+                <div>
+                  <h4>Review Extracted Results</h4>
+
+                  <p>
+                    Check the extracted information before saving.
+                  </p>
+                </div>
+
+                <span>
+                  {resultPdfPreview.length} Subjects
+                </span>
+
+              </div>
+
+
+              {/* ACADEMIC YEAR */}
+
+              <label>Academic Year</label>
+
+              <input
+                type="text"
+                value={resultPdfAcademicYear}
+                placeholder="e.g. 2025/2026"
+                onChange={(e) =>
+                  setResultPdfAcademicYear(e.target.value)
+                }
+              />
+
+
+              {/* FALLBACK SEMESTER */}
+
+              {resultPdfPreview.some(
+                (item) => !item.semesterName
+              ) && (
+
+                  <div>
+
+                    <label>Select Semester for Unassigned Results</label>
+
+                    <select
+                      value={resultPdfSemester}
+                      onChange={(e) =>
+                        setResultPdfSemester(e.target.value)
+                      }
+                    >
+
+                      <option value="">
+                        Choose semester
+                      </option>
+
+                      {semesterOptions.map((semester) => (
+
+                        <option
+                          key={semester.id}
+                          value={semester.semesterName}
+                        >
+                          {semester.semesterName}
+                        </option>
+
+                      ))}
+
+                    </select>
+
+                  </div>
+
+                )}
+
+
+              {/* PREVIEW TABLE */}
+
+              <div className="cm-table-wrap">
+
+                <table className="cm-table">
+
+                  <thead>
+                    <tr>
+                      <th>Subject</th>
+                      <th>Semester</th>
+                      <th>Grade</th>
+                      <th>Achieved GPA</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+
+                    {resultPdfPreview.map((item, index) => (
+
+                      <tr key={item.programmeSubjectId || index}>
+
+                        <td>{item.subjectName}</td>
+
+                        <td>
+                          {item.semesterName || "Select below"}
+                        </td>
+
+                        <td>
+                          <strong>{item.result}</strong>
+                        </td>
+
+                        <td>
+                          {Number(item.gpaValue).toFixed(2)}
+                        </td>
+
+                      </tr>
+
+                    ))}
+
+                  </tbody>
+
+                </table>
+
+              </div>
+
+
+              {/* SAVE / CANCEL */}
+
+              <div className="cm-modal-actions">
+
+                <button
+                  type="button"
+                  className="cm-secondary-btn"
+                  onClick={() => {
+                    setResultPdfPreview([]);
+                    setResultPdfName("");
+                    setResultPdfSemester("");
+                    setResultPdfAcademicYear("");
+                  }}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="button"
+                  className="cm-primary-btn"
+                  disabled={saving}
+                  onClick={handleSaveImportedResults}
+                >
+                  {saving
+                    ? "Saving Results..."
+                    : "Save Imported Results"}
+                </button>
+
+              </div>
+
+            </div>
+
+          )}
+          {/* EXAMINATION RESULTS UPLOAD HISTORY */}
+          <div className="cm-upload-history-heading">
+            <h3>Examination Results Upload History</h3>
+            <p>View your previously uploaded examination results PDFs.</p>
+          </div>
+
+          {resultUploadHistory.length > 0 ? (
+            <div className="cm-upload-history">
+              {resultUploadHistory.map((upload) => (
+                <div className="cm-upload-history-item" key={upload.id}>
+                  <span className="cm-history-file-icon">📄</span>
+
+                  <div className="cm-history-file-details">
+                    <strong>{upload.fileName}</strong>
+
+                    <small>
+                      Uploaded:{" "}
+                      {upload.uploadedAt
+                        ? new Date(
+                          upload.uploadedAt?.toDate
+                            ? upload.uploadedAt.toDate()
+                            : upload.uploadedAt
+                        ).toLocaleString()
+                        : "Date unavailable"}
+                    </small>
+                  </div>
+
+                  <span className="cm-history-status">
+                    PDF Imported
+                  </span>
+                </div>
+              ))}
             </div>
           ) : (
-            semesters.map((semester) => (
-              <div className="cm-semester-block" key={semester.id}>
-                <h4>{semester.semesterName} – {semester.academicYear}</h4>
+            <p className="cm-empty">
+              No examination results have been uploaded yet.
+            </p>
+          )}
 
-                <div className="cm-table-wrap cm-list-scroll">
-                  <table className="cm-table">
-                    <thead>
-                      <tr>
-                        <th>Subject</th>
-                        <th>GPA Value</th>
-                        <th>Result</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(semester.subjects || []).map((subject, index) => (
-                        <tr key={index}>
-                          <td>{subject.subjectName}</td>
-                          <td>{Number(subject.gpaValue).toFixed(2)}</td>
-                          <td>{subject.result}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+        </section>
+        {/* SEMESTER PERFORMANCE DASHBOARD */}
+
+        <section className="cm-panel cm-section-panel" id="semesters">
+
+          <div className="cm-panel-heading">
+
+            <div>
+              <h3>Semester Examination Performance</h3>
+
+              <p>
+                Track your academic progress and identify
+                opportunities to improve.
+              </p>
+            </div>
+          </div>
+
+
+          {/* OVERALL PROGRESS */}
+
+          <div className="cm-performance-grid">
+
+            <div className="cm-performance-card">
+
+              <span>Overall GPA</span>
+
+              <h2>
+                {performanceData.overallGpa.toFixed(2)}
+                <small> / 4.00</small>
+              </h2>
+
+              <div className="cm-progress-track">
+                <div
+                  className="cm-progress-fill"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      (performanceData.overallGpa / 4) * 100
+                    )
+                      }%`
+                  }}
+                />
+              </div>
+
+              <small>Credit-weighted GPA</small>
+
+            </div>
+
+
+            <div className="cm-performance-card">
+
+              <span>Subject Progress</span>
+
+              <h2>
+                {performanceData.completedCount}
+                <small> / {performanceData.totalCount}</small>
+              </h2>
+
+              <div className="cm-progress-track">
+                <div
+                  className="cm-progress-fill"
+                  style={{
+                    width: `${performanceData.progressPercentage}%`
+                  }}
+                />
+              </div>
+
+              <small>Subjects with saved results</small>
+
+            </div>
+
+
+            <div className="cm-performance-card">
+
+              <span>Highest Performing Subject</span>
+
+              <h2>
+                {performanceData.highestSubject
+                  ? performanceData.highestSubject.achievedGpa.toFixed(2)
+                  : "--"
+                }
+              </h2>
+
+              <small>
+                {performanceData.highestSubject?.subjectName ||
+                  "No results available"}
+              </small>
+
+            </div>
+
+
+            <div className="cm-performance-card">
+
+              <span>Need Improvement</span>
+
+              <h2>
+                {performanceData.needsImprovement.length}
+              </h2>
+
+              <small>Subjects below target GPA</small>
+
+            </div>
+
+          </div>
+
+
+          {/* HIGHEST PERFORMING SUBJECT */}
+
+          {performanceData.highestSubject && (
+
+            <div className="cm-highest-subject">
+
+              <div>
+                <span>🏆</span>
+
+                <div>
+                  <h4>Best Performing Subject</h4>
+
+                  <p>
+                    {performanceData.highestSubject.subjectName}
+                  </p>
                 </div>
               </div>
-            ))
+
+              <strong>
+                GPA {performanceData.highestSubject.achievedGpa.toFixed(2)}
+              </strong>
+
+            </div>
+
           )}
+
+
+          {/* SUBJECTS TO IMPROVE */}
+
+          <div className="cm-improvement-heading">
+
+            <div>
+              <h3>Subjects That Need Improvement</h3>
+
+              <p>
+                Focus on these subjects to reach your target GPA.
+              </p>
+            </div>
+
+            <span>
+              {performanceData.needsImprovement.length} Subjects
+            </span>
+
+          </div>
+
+
+          {performanceData.needsImprovement.length ? (
+
+            <div className="cm-improvement-list">
+
+              {performanceData.needsImprovement.map((subject) => (
+
+                <div
+                  className="cm-improvement-item"
+                  key={subject.id}
+                >
+
+                  <div className="cm-improvement-subject">
+
+                    <div className="cm-improvement-icon">
+                      📘
+                    </div>
+
+                    <div>
+                      <h4>{subject.subjectName}</h4>
+
+                      <small>
+                        {subject.semesterName || subject.semesterId || ""}
+                      </small>
+                    </div>
+
+                  </div>
+
+
+                  <div className="cm-improvement-gpa">
+
+                    <span>Achieved</span>
+
+                    <strong>
+                      {subject.achievedGpa.toFixed(2)}
+                    </strong>
+
+                  </div>
+
+
+                  <div className="cm-improvement-gpa">
+
+                    <span>Target</span>
+
+                    <strong>
+                      {subject.targetGpa.toFixed(2)}
+                    </strong>
+
+                  </div>
+
+
+                  <button
+                    className="cm-primary-btn"
+                    onClick={() => {
+                      navigate("/improve-myself", {
+                        state: {
+                          subject: subject
+                        }
+                      });
+                    }}
+                  >
+                    Improve →
+                  </button>
+                </div>
+
+              ))}
+
+            </div>
+
+          ) : (
+
+            <div className="cm-performance-empty">
+
+              <span>🎉</span>
+
+              <h4>Great academic progress!</h4>
+
+              <p>
+                No completed subjects are currently below
+                their target GPA.
+              </p>
+
+            </div>
+
+          )}
+
         </section>
+
 
         <footer className="cm-dashboard-footer">
           © 2026 CampusMate. Empowering students, one step at a time.
@@ -3209,6 +5800,187 @@ function HomePage() {
       )}
 
 
+      {/* =====================================
+    BULK EDIT PROGRAMME SUBJECTS MODAL
+===================================== */}
+
+      {showBulkSubjectEdit && (
+        <div className="cm-modal-overlay">
+
+          <form
+            className="cm-modal cm-bulk-edit-modal"
+            onSubmit={handleBulkSubjectEditSubmit}
+          >
+
+            <div className="cm-modal-heading">
+              <div>
+                <h2>Edit Multiple Subjects</h2>
+
+                <p>
+                  Update each selected subject individually.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowBulkSubjectEdit(false)}
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="cm-bulk-edit-count">
+              {bulkEditRows.length} subjects selected for editing
+            </div>
+
+            <div className="cm-bulk-edit-list">
+
+              {bulkEditRows.map((subject, index) => (
+                <div
+                  className="cm-bulk-edit-card"
+                  key={subject.id}
+                >
+
+                  <div className="cm-bulk-edit-card-heading">
+                    <span>{index + 1}</span>
+
+                    <strong>
+                      {subject.subjectName || `Subject ${index + 1}`}
+                    </strong>
+                  </div>
+
+                  <label>Subject Name</label>
+
+                  <input
+                    type="text"
+                    value={subject.subjectName}
+                    onChange={(e) =>
+                      updateBulkEditRow(
+                        index,
+                        "subjectName",
+                        e.target.value
+                      )
+                    }
+                    required
+                  />
+
+                  <div className="cm-bulk-edit-grid">
+
+                    <div>
+                      <label>Credit Hours</label>
+
+                      <input
+                        type="number"
+                        min="0.5"
+                        max="30"
+                        step="0.5"
+                        value={subject.creditHours}
+                        onChange={(e) =>
+                          updateBulkEditRow(
+                            index,
+                            "creditHours",
+                            e.target.value
+                          )
+                        }
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label>Target GPA</label>
+
+                      <input
+                        type="number"
+                        min="0"
+                        max="4"
+                        step="0.01"
+                        value={subject.targetGpa}
+                        onChange={(e) =>
+                          updateBulkEditRow(
+                            index,
+                            "targetGpa",
+                            e.target.value
+                          )
+                        }
+                        required
+                      />
+                    </div>
+
+                  </div>
+
+                  <label>Target Grade</label>
+
+                  <input
+                    type="text"
+                    value={subject.targetGrade}
+                    onChange={(e) =>
+                      updateBulkEditRow(
+                        index,
+                        "targetGrade",
+                        e.target.value
+                      )
+                    }
+                    placeholder="e.g. A"
+                  />
+
+                  <label>Select Semester</label>
+
+                  <select
+                    value={subject.semesterId}
+                    onChange={(e) =>
+                      updateBulkEditRow(
+                        index,
+                        "semesterId",
+                        e.target.value
+                      )
+                    }
+                    required
+                  >
+                    <option value="">Select Semester</option>
+
+                    {semesterOptions.map((semester) => (
+                      <option
+                        key={semester.id}
+                        value={semester.id}
+                      >
+                        {semester.semesterName}
+                      </option>
+                    ))}
+
+                  </select>
+
+                </div>
+              ))}
+
+            </div>
+
+            <div className="cm-modal-actions">
+
+              <button
+                type="button"
+                className="cm-secondary-btn"
+                disabled={bulkSubjectSaving}
+                onClick={() => setShowBulkSubjectEdit(false)}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="submit"
+                className="cm-primary-btn"
+                disabled={bulkSubjectSaving}
+              >
+                {bulkSubjectSaving
+                  ? "Updating Subjects..."
+                  : `Save All (${bulkEditRows.length})`}
+              </button>
+
+            </div>
+
+          </form>
+
+        </div>
+      )}
       {/* ADD / EDIT PROGRAMME SUBJECT MODAL */}
 
       {showSubjectForm && (
@@ -3328,45 +6100,26 @@ function HomePage() {
 
               <>
 
-                {/* SELECT SEMESTER FIRST */}
+                {/* PROGRAMME PDF UPLOAD - FIRST */}
 
-                <div className="cm-bulk-semester">
-
-                  <label>Select Semester</label>
-
-                  <select
-                    value={bulkSemesterId}
-                    onChange={(e) => setBulkSemesterId(e.target.value)}
-                    required
-                  >
-
-                    <option value="">Choose your semester</option>
-
-                    {semesterOptions.map((semester) => (
-                      <option key={semester.id} value={semester.id}>
-                        {semester.semesterName}
-                      </option>
-                    ))}
-
-                  </select>
-
-                </div>
-
-                {/* PROGRAMME PDF UPLOAD */}
                 <div className="cm-programme-pdf-upload">
 
-                  <div className="cm-programme-pdf-icon">📄</div>
+                  <div className="cm-programme-pdf-icon">
+                    📄
+                  </div>
 
                   <div className="cm-programme-pdf-content">
+
                     <h3>Import Subjects from PDF</h3>
 
                     <p>
                       Upload your programme structure PDF.
-                      CampusMate will extract subject names, credits
-                      and semester information.
+                      CampusMate will automatically extract subject names,
+                      credits and semester information.
                     </p>
 
                     <label className="cm-programme-pdf-button">
+
                       {programmePdfLoading
                         ? "Analysing PDF..."
                         : "Choose Programme PDF"}
@@ -3378,15 +6131,59 @@ function HomePage() {
                         disabled={programmePdfLoading}
                         onChange={handleProgrammePdfUpload}
                       />
+
                     </label>
 
                     {programmePdfName && (
-                      <small>Selected: {programmePdfName}</small>
+                      <small>
+                        Selected: {programmePdfName}
+                      </small>
                     )}
+
+                    {programmePdfHasSemesters && (
+                      <p className="cm-pdf-semester-success">
+                        ✓ Semester information detected.
+                        Subjects will be automatically assigned to their semesters.
+                      </p>
+                    )}
+
                   </div>
 
                 </div>
+                {/* SELECT SEMESTER ONLY WHEN PDF HAS NO COMPLETE SEMESTER DATA */}
 
+                {!programmePdfHasSemesters && (
+
+                  <div className="cm-bulk-semester">
+
+                    <label>Select Semester</label>
+
+                    <select
+                      value={bulkSemesterId}
+                      onChange={(e) => setBulkSemesterId(e.target.value)}
+                      required
+                    >
+
+                      <option value="">
+                        Choose your semester
+                      </option>
+
+                      {semesterOptions.map((semester) => (
+
+                        <option
+                          key={semester.id}
+                          value={semester.id}
+                        >
+                          {semester.semesterName}
+                        </option>
+
+                      ))}
+
+                    </select>
+
+                  </div>
+
+                )}
                 {/* MULTIPLE SUBJECT ROWS */}
 
                 {bulkProgrammeRows.map((subject, index) => (

@@ -111,16 +111,42 @@ function AchievementsPage() {
 
   // Calculate GPA using the same unweighted average
   // used by the dashboard.
+
+  // =====================================
+  // UPDATED CUMULATIVE GPA
+  // =====================================
+
   const currentGPA = useMemo(() => {
-    if (!allResults.length) return 0;
 
-    const total = allResults.reduce(
-      (sum, item) => sum + Number(item.gpaValue || 0),
-      0
-    );
+    if (!programmeSubjects.length || !allResults.length) {
+      return 0;
+    }
 
-    return total / allResults.length;
-  }, [allResults]);
+    let totalGradePoints = 0;
+    let totalCredits = 0;
+
+    allResults.forEach((item) => {
+
+      const gradePoint = Number(item.gpaValue);
+      const credits = Number(item.creditHours);
+
+      if (
+        Number.isFinite(gradePoint) &&
+        Number.isFinite(credits) &&
+        gradePoint >= 0 &&
+        credits > 0
+      ) {
+        totalGradePoints += gradePoint * credits;
+        totalCredits += credits;
+      }
+
+    });
+
+    return totalCredits > 0
+      ? totalGradePoints / totalCredits
+      : 0;
+
+  }, [allResults, programmeSubjects]);
 
   // Count unique subjects with saved results.
   const completedSubjects = useMemo(() => {

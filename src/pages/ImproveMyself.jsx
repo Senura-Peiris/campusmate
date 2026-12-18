@@ -1,6 +1,9 @@
-
-import React, { useEffect, useMemo, useState } from "react";
-
+import React, {
+    useEffect,
+    useMemo,
+    useRef,
+    useState
+} from "react";
 import {
     addDoc,
     collection,
@@ -10,13 +13,14 @@ import {
     getDocs,
     orderBy,
     query,
-    serverTimestamp
+    serverTimestamp,
+    setDoc
 } from "firebase/firestore";
 
 import { auth, db } from "../firebase";
 
 import { onAuthStateChanged } from "firebase/auth";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { jsPDF } from "jspdf";
 
 import * as pdfjsLib from "pdfjs-dist";
@@ -212,7 +216,16 @@ function generateModuleSummary(text) {
         .sort((a, b) => a.index - b.index)
         .map(item => item.sentence);
 
+    const detailRef = useRef(null);
 
+    useEffect(() => {
+        if (selectedSubjectDetails) {
+            detailRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "start"
+            });
+        }
+    }, [selectedSubjectDetails?.id]);
     // Overview.
 
     const overview = summaryPoints
@@ -244,9 +257,15 @@ function generateModuleSummary(text) {
 // =====================================================
 
 export default function ImproveMyself() {
-
+    const detailRef = useRef(null);
     const navigate = useNavigate();
+    const location = useLocation();
 
+    // Subject received from CampusMate dashboard
+    const incomingSubject =
+        location.state?.subject ||
+        location.state?.incomingSubject ||
+        null;
 
     // USER DATA
 
@@ -307,7 +326,6 @@ export default function ImproveMyself() {
 
     });
 
-
     useEffect(() => {
 
         document.documentElement.setAttribute(
@@ -321,6 +339,13 @@ export default function ImproveMyself() {
         );
 
     }, [darkMode]);
+
+    // Automatically select the subject received from dashboard
+    useEffect(() => {
+        if (incomingSubject?.subjectName) {
+            setSelectedSubject(incomingSubject.subjectName);
+        }
+    }, [incomingSubject?.id, incomingSubject?.subjectName]);
 
 
     // =================================================
@@ -430,13 +455,12 @@ export default function ImproveMyself() {
                     const semesters = semesterSnap.docs.map(
                         d => d.data()
                     );
-
-
                     setResults(
                         semesters.flatMap(s =>
                             (s.subjects || []).map(x => ({
                                 ...x,
-                                semesterName: s.semesterName
+                                semesterName: s.semesterName,
+                                semesterCreatedAt: s.updatedAt || s.createdAt
                             }))
                         )
                     );
@@ -480,56 +504,91 @@ export default function ImproveMyself() {
         return () => unsubscribe();
 
     }, [navigate]);
-
-
-    // =================================================
-    // IDENTIFY WEAK SUBJECTS
-    // =================================================
-
-    const weakSubjects = useMemo(() => {
+    const allSubjectPerformance = useMemo(() => {
 
         return subjects.map(subject => {
 
+            // Match saved examination results
             const matches = results.filter(r =>
-
-                r.subjectName?.trim().toLowerCase() ===
-                subject.subjectName?.trim().toLowerCase()
-
+                (
+                    r.programmeSubjectId &&
+                    r.programmeSubjectId === subject.id
+                ) ||
+                (
+                    !r.programmeSubjectId &&
+                    r.subjectName?.trim().toLowerCase() ===
+                    subject.subjectName?.trim().toLowerCase()
+                )
             );
 
-            const latest = matches[matches.length - 1];
+            // Get the latest result
+            const latest = [...matches].sort((a, b) => {
+
+                const dateA = a.semesterCreatedAt?.toDate
+                    ? a.semesterCreatedAt.toDate().getTime()
+                    : new Date(a.semesterCreatedAt || 0).getTime();
+
+                const dateB = b.semesterCreatedAt?.toDate
+                    ? b.semesterCreatedAt.toDate().getTime()
+                    : new Date(b.semesterCreatedAt || 0).getTime();
+
+                return dateB - dateA;
+
+            })[0];
 
             const achieved = latest
                 ? Number(latest.gpaValue)
                 : null;
 
-            const target = Number(subject.targetGpa || 0);
-
+            // Get the target GPA from the saved subject
+            const target = Number(
+                subject.targetGpa ??
+                (
+                    incomingSubject?.id === subject.id
+                        ? incomingSubject.targetGpa
+                        : 0
+                )
+            );
 
             return {
-
                 ...subject,
-
                 achieved,
-
                 target,
-
+                result: latest?.result || "",
                 pending: !latest,
-
-                weak: !!latest && achieved < target
-
+                weak: !!latest &&
+                    target > 0 &&
+                    achieved < target
             };
 
-        })
+        });
 
-        .filter(s => s.weak || s.pending)
+    }, [subjects, results, incomingSubject]);
 
-        .sort((a, b) =>
-            (a.achieved ?? -1) - (b.achieved ?? -1)
-        );
+    const weakSubjects = useMemo(() => {
 
-    }, [subjects, results]);
+        return allSubjectPerformance
+            .filter(subject => subject.weak || subject.pending)
+            .sort(
+                (a, b) =>
+                    (a.achieved ?? -1) -
+                    (b.achieved ?? -1)
+            );
 
+    }, [allSubjectPerformance]);
+
+
+    const selectedSubjectDetails = useMemo(() => {
+
+        if (!selectedSubject) return null;
+
+        return allSubjectPerformance.find(
+            subject =>
+                subject.subjectName.trim().toLowerCase() ===
+                selectedSubject.trim().toLowerCase()
+        ) || null;
+
+    }, [selectedSubject, allSubjectPerformance]);
 
     // =================================================
     // UPLOAD AND SUMMARISE LECTURE NOTES
@@ -999,6 +1058,50 @@ export default function ImproveMyself() {
                 data
 
             );
+            // ==========================================
+            // CREATE IMMEDIATE EXAM NOTIFICATION
+            // ==========================================
+
+            try {
+                const today = new Date();
+
+                const dateKey = [
+                    today.getFullYear(),
+                    String(today.getMonth() + 1).padStart(2, "0"),
+                    String(today.getDate()).padStart(2, "0")
+                ].join("-");
+
+                // One notification per exam per day.
+                const notificationId = `exam-${record.id}-${dateKey}`;
+
+                await setDoc(
+                    doc(
+                        db,
+                        "users",
+                        uid,
+                        "notifications",
+                        notificationId
+                    ),
+                    {
+                        type: "exam_reminder",
+                        examId: record.id,
+                        title: "Upcoming Examination",
+                        message: `${examForm.examName} - ${examForm.subjectName}`,
+                        examName: examForm.examName,
+                        subjectName: examForm.subjectName,
+                        examAt: examAt,
+                        location: examForm.location || "",
+                        read: false,
+                        createdAt: serverTimestamp()
+                    }
+                );
+
+            } catch (notificationError) {
+                console.error(
+                    "Exam notification error:",
+                    notificationError
+                );
+            }
 
 
             setExams(prev => [
@@ -1363,6 +1466,386 @@ export default function ImproveMyself() {
 
             </section>
 
+
+            {/* =================================================
+    SELECTED SUBJECT IMPROVEMENT PLAN
+================================================= */}
+
+            {selectedSubjectDetails && (
+
+                <section
+                    ref={detailRef}
+                    className="im-section im-improvement-detail"
+                    id="subject-improvement-details"
+                >
+
+                    <div className="im-section-title">
+
+                        <div>
+
+                            <span className="im-eyebrow">
+                                PERSONAL ACADEMIC IMPROVEMENT PLAN
+                            </span>
+
+                            <h2>
+                                Improve {selectedSubjectDetails.subjectName}
+                            </h2>
+
+                            <p>
+                                Understand your performance and prepare
+                                for a better result in your next examination.
+                            </p>
+
+                        </div>
+
+                    </div>
+
+
+                    {/* GPA DETAILS */}
+
+                    <div className="im-gpa-grid">
+
+                        <div className="im-gpa-card">
+
+                            <span>Subject Name</span>
+
+                            <h3>
+                                {selectedSubjectDetails.subjectName}
+                            </h3>
+
+                        </div>
+
+
+                        <div className="im-gpa-card">
+
+                            <span>Target GPA</span>
+
+                            <h2>
+                                {selectedSubjectDetails.target.toFixed(2)}
+                            </h2>
+
+                        </div>
+
+
+                        <div className="im-gpa-card">
+
+                            <span>Achieved GPA</span>
+
+                            <h2>
+                                {selectedSubjectDetails.achieved !== null
+                                    ? selectedSubjectDetails.achieved.toFixed(2)
+                                    : "Not entered"
+                                }
+                            </h2>
+
+                        </div>
+
+
+                        <div className="im-gpa-card">
+
+                            <span>GPA Gap</span>
+
+                            <h2>
+                                {selectedSubjectDetails.achieved !== null
+                                    ? Math.max(
+                                        0,
+                                        selectedSubjectDetails.target -
+                                        selectedSubjectDetails.achieved
+                                    ).toFixed(2)
+                                    : "--"
+                                }
+                            </h2>
+
+                        </div>
+
+                    </div>
+
+
+                    {/* PERFORMANCE STATUS */}
+
+                    <div className="im-improvement-status">
+
+                        <h3>
+                            {selectedSubjectDetails.pending
+                                ? "Examination result pending"
+                                : selectedSubjectDetails.weak
+                                    ? "This subject needs more attention"
+                                    : "You are achieving your target!"
+                            }
+                        </h3>
+
+                        <p>
+
+                            {selectedSubjectDetails.pending
+
+                                ? "Enter an examination result to calculate your GPA gap."
+
+                                : selectedSubjectDetails.weak
+
+                                    ? `You need to improve your GPA by ${(
+                                        selectedSubjectDetails.target -
+                                        selectedSubjectDetails.achieved
+                                    ).toFixed(2)} points to reach your target.`
+
+                                    : "Continue your current study routine and maintain your performance."
+
+                            }
+
+                        </p>
+
+                    </div>
+
+
+                    {/* HOW TO IMPROVE */}
+
+                    <div className="im-improvement-plan">
+
+                        <h3>How to achieve your target next time</h3>
+
+                        <div className="im-study-steps">
+
+                            <article>
+                                <span>01</span>
+
+                                <div>
+                                    <h4>Identify difficult topics</h4>
+
+                                    <p>
+                                        Review your lecture notes and identify
+                                        the topics you find difficult.
+                                    </p>
+                                </div>
+                            </article>
+
+
+                            <article>
+                                <span>02</span>
+
+                                <div>
+                                    <h4>Study consistently</h4>
+
+                                    <p>
+                                        Study this subject for at least
+                                        45–60 minutes each day.
+                                    </p>
+                                </div>
+                            </article>
+
+
+                            <article>
+                                <span>03</span>
+
+                                <div>
+                                    <h4>Practise examination questions</h4>
+
+                                    <p>
+                                        Complete past papers and practical
+                                        exercises to strengthen your understanding.
+                                    </p>
+                                </div>
+                            </article>
+
+
+                            <article>
+                                <span>04</span>
+
+                                <div>
+                                    <h4>Review your mistakes</h4>
+
+                                    <p>
+                                        Keep track of incorrect answers
+                                        and revise the concepts behind them.
+                                    </p>
+                                </div>
+                            </article>
+
+                        </div>
+
+                    </div>
+
+
+                    {/* YOUTUBE RESOURCES */}
+
+                    <div className="im-resource-section">
+
+                        <h3>YouTube learning resources</h3>
+
+                        <p>
+                            Find video lectures, tutorials and examination
+                            preparation materials for this subject.
+                        </p>
+
+                        <div className="im-resource-grid">
+
+                            {[
+                                {
+                                    title: "University Lectures",
+                                    query: "university lecture full course"
+                                },
+                                {
+                                    title: "Topic Tutorials",
+                                    query: "tutorial explained for beginners"
+                                },
+                                {
+                                    title: "Past Paper Preparation",
+                                    query: "past papers exam questions answers"
+                                }
+                            ].map((resource, index) => {
+
+                                const url =
+                                    "https://www.youtube.com/results?search_query=" +
+                                    encodeURIComponent(
+                                        selectedSubjectDetails.subjectName +
+                                        " " +
+                                        resource.query
+                                    );
+
+                                return (
+
+                                    <a
+                                        key={index}
+                                        href={url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="im-resource-card"
+                                    >
+
+                                        <span>▶</span>
+
+                                        <div>
+                                            <h4>{resource.title}</h4>
+
+                                            <small>
+                                                Find {selectedSubjectDetails.subjectName} videos
+                                            </small>
+                                        </div>
+
+                                        <strong>→</strong>
+
+                                    </a>
+
+                                );
+
+                            })}
+
+                        </div>
+
+                    </div>
+
+
+                    {/* SHORT NOTES FROM UPLOADED LECTURE MATERIALS */}
+
+                    <div className="im-short-notes">
+
+                        <h3>Short notes to study</h3>
+
+                        <p>
+                            Important revision points extracted from your
+                            uploaded lecture materials.
+                        </p>
+
+
+                        {materials
+                            .filter(material =>
+                                material.subjectName?.trim().toLowerCase() ===
+                                selectedSubjectDetails.subjectName.trim().toLowerCase()
+                            )
+                            .length ? (
+
+                            materials
+                                .filter(material =>
+                                    material.subjectName?.trim().toLowerCase() ===
+                                    selectedSubjectDetails.subjectName.trim().toLowerCase()
+                                )
+                                .map(material => (
+
+                                    <article
+                                        className="im-short-note-card"
+                                        key={material.id}
+                                    >
+
+                                        <h4>
+                                            📚 {material.moduleName || material.fileName}
+                                        </h4>
+
+                                        {material.summary && (
+                                            <p>{material.summary}</p>
+                                        )}
+
+                                        <ul>
+
+                                            {(material.summaryPoints || []).map(
+                                                (point, index) => (
+
+                                                    <li key={index}>
+                                                        {point}
+                                                    </li>
+
+                                                )
+                                            )}
+
+                                        </ul>
+
+                                        {material.importantTopics?.length > 0 && (
+
+                                            <div>
+                                                <strong>Important topics</strong>
+
+                                                <ul>
+                                                    {material.importantTopics.map(
+                                                        (topic, index) => (
+                                                            <li key={index}>
+                                                                {topic}
+                                                            </li>
+                                                        )
+                                                    )}
+                                                </ul>
+                                            </div>
+
+                                        )}
+
+                                    </article>
+
+                                ))
+
+                        ) : (
+
+                            <div className="im-empty">
+
+                                <h4>No lecture notes uploaded for this subject yet.</h4>
+
+                                <p>
+                                    Upload your subject's PDF or DOCX lecture notes
+                                    in the Lecture Notes section below to generate
+                                    short revision notes here.
+                                </p>
+
+                            </div>
+
+                        )}
+
+                    </div>
+
+
+                    <button
+                        className="im-outline"
+                        onClick={() => {
+
+                            setSelectedSubject("");
+
+                            navigate("/improve-myself", {
+                                replace: true,
+                                state: null
+                            });
+
+                        }}
+                    >
+                        Close Improvement Details
+                    </button>
+
+                </section>
+
+            )}
 
             {/* VIDEO LESSONS */}
 
