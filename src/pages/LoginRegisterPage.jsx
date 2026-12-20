@@ -354,64 +354,61 @@ function LoginRegisterPage() {
       );
 
       newlyCreatedUser = userCredential.user;
-      // Send verification email immediately after account creation
-      await sendEmailVerification(newlyCreatedUser);
 
-      console.log("Verification email request sent successfully.");
+      let verificationEmailSent = false;
 
-      // Save complete student information in Firestore.
+      // Request verification email only once
+      try {
+        await sendEmailVerification(newlyCreatedUser);
+        verificationEmailSent = true;
+
+        console.log("Verification email request sent successfully.");
+      } catch (emailError) {
+        console.error("Verification email error:", emailError);
+      }
+
+      // Save complete student information in Firestore
       await setDoc(doc(db, "users", newlyCreatedUser.uid), {
         uid: newlyCreatedUser.uid,
 
-        // Personal information
         fullName,
         email: newlyCreatedUser.email,
 
-        // Academic information
         university: registerData.university.trim(),
         studentId: registerData.studentId.trim(),
         courseCategory: registerData.courseCategory,
         programmeName: registerData.programmeName.trim(),
 
-        // Academic start date
         startYear: Number(registerData.startYear),
         startMonth: registerData.startMonth
           ? Number(registerData.startMonth)
           : null,
 
-        // Expected graduation date
         finalYear: Number(registerData.finalYear),
         finalMonth: registerData.finalMonth
           ? Number(registerData.finalMonth)
           : null,
 
-        // Automatically calculated programme duration
         durationMonths: calculatedDurationMonths,
         durationYears: Number(calculatedDurationYears.toFixed(2)),
         durationUnit: registerData.durationUnit,
 
-        // Number of semesters
         numberOfSemesters:
           registerData.numberOfSemesters === ""
             ? null
             : Number(registerData.numberOfSemesters),
 
-        // Student academic aim
         studentAim:
           registerData.studentAim === "Other"
             ? registerData.otherAim.trim()
             : registerData.studentAim,
 
-        // Account information
         role: "student",
         emailVerified: false,
         createdAt: serverTimestamp(),
       });
 
-      // Send email verification.
-      await sendEmailVerification(newlyCreatedUser);
-
-      // Sign out after registration.
+      // Sign out after registration
       await signOut(auth);
 
       // Clear registration form.
