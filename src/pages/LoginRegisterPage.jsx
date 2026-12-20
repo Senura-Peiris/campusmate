@@ -42,6 +42,7 @@ function LoginRegisterPage() {
     password: "",
     remember: false,
   });
+
   const [registerData, setRegisterData] = useState({
     fullName: "",
     email: "",
@@ -49,13 +50,68 @@ function LoginRegisterPage() {
     studentId: "",
     courseCategory: "",
     programmeName: "",
-    durationYears: "",
-    numberOfSemesters: "", // NEW FIELD
+
+    startYear: "",
+    startMonth: "",
+    finalYear: "",
+    finalMonth: "",
+    durationUnit: "years",
+
+    numberOfSemesters: "",
     studentAim: "",
     otherAim: "",
     password: "",
     confirmPassword: "",
   });
+
+  const monthOptions = [
+    { value: "1", label: "January" },
+    { value: "2", label: "February" },
+    { value: "3", label: "March" },
+    { value: "4", label: "April" },
+    { value: "5", label: "May" },
+    { value: "6", label: "June" },
+    { value: "7", label: "July" },
+    { value: "8", label: "August" },
+    { value: "9", label: "September" },
+    { value: "10", label: "October" },
+    { value: "11", label: "November" },
+    { value: "12", label: "December" },
+  ];
+
+
+  const startYear = Number(registerData.startYear);
+  const finalYear = Number(registerData.finalYear);
+
+  const startMonth = registerData.startMonth
+    ? Number(registerData.startMonth)
+    : null;
+
+  const finalMonth = registerData.finalMonth
+    ? Number(registerData.finalMonth)
+    : null;
+
+  const hasBothMonths =
+    startMonth !== null && finalMonth !== null;
+
+  const calculatedDurationMonths =
+    registerData.startYear &&
+      registerData.finalYear &&
+      (
+        finalYear > startYear ||
+        (finalYear === startYear && hasBothMonths && finalMonth > startMonth)
+      )
+      ? hasBothMonths
+        ? (finalYear - startYear) * 12 + (finalMonth - startMonth)
+        : (finalYear - startYear) * 12
+      : 0;
+
+  const calculatedDurationYears = calculatedDurationMonths / 12;
+
+  const formattedDuration =
+    registerData.durationUnit === "months"
+      ? `${calculatedDurationMonths} months`
+      : `${Number(calculatedDurationYears.toFixed(2))} years`;
 
   const handleLoginChange = (e) => {
     const { name, value, checked, type } = e.target;
@@ -233,7 +289,6 @@ function LoginRegisterPage() {
       !registerData.studentId.trim() ||
       !registerData.courseCategory ||
       !registerData.programmeName.trim() ||
-      !registerData.durationYears ||
       !registerData.studentAim) {
       alert("Please complete all required student information.");
       return;
@@ -248,10 +303,18 @@ function LoginRegisterPage() {
     }
 
     if (
-      Number(registerData.durationYears) < 1 ||
-      Number(registerData.durationYears) > 10
+      !registerData.startYear ||
+      !registerData.finalYear ||
+      !Number.isInteger(startYear) ||
+      !Number.isInteger(finalYear) ||
+      startYear < 2000 ||
+      finalYear > 2100 ||
+      calculatedDurationMonths <= 0 ||
+      calculatedDurationMonths > 120
     ) {
-      alert("Please enter a valid study duration (1-10 years).");
+      alert(
+        "Please enter valid academic start and graduation years. Duration must be between 1 and 120 months."
+      );
       return;
     }
 
@@ -291,7 +354,7 @@ function LoginRegisterPage() {
       );
 
       newlyCreatedUser = userCredential.user;
-
+      
       // Save complete student information in Firestore.
       await setDoc(doc(db, "users", newlyCreatedUser.uid), {
         uid: newlyCreatedUser.uid,
@@ -305,7 +368,25 @@ function LoginRegisterPage() {
         studentId: registerData.studentId.trim(),
         courseCategory: registerData.courseCategory,
         programmeName: registerData.programmeName.trim(),
-        durationYears: Number(registerData.durationYears),
+
+        // Academic start date
+        startYear: Number(registerData.startYear),
+        startMonth: registerData.startMonth
+          ? Number(registerData.startMonth)
+          : null,
+
+        // Expected graduation date
+        finalYear: Number(registerData.finalYear),
+        finalMonth: registerData.finalMonth
+          ? Number(registerData.finalMonth)
+          : null,
+
+        // Automatically calculated programme duration
+        durationMonths: calculatedDurationMonths,
+        durationYears: Number(calculatedDurationYears.toFixed(2)),
+        durationUnit: registerData.durationUnit,
+
+        // Number of semesters
         numberOfSemesters:
           registerData.numberOfSemesters === ""
             ? null
@@ -337,7 +418,11 @@ function LoginRegisterPage() {
         studentId: "",
         courseCategory: "",
         programmeName: "",
-        durationYears: "",
+        startYear: "",
+        startMonth: "",
+        finalYear: "",
+        finalMonth: "",
+        durationUnit: "years",
         numberOfSemesters: "",
         studentAim: "",
         otherAim: "",
@@ -813,28 +898,134 @@ function LoginRegisterPage() {
                 </div>
 
                 {/* DEGREE DURATION */}
+
+                {/* ACADEMIC START DATE */}
                 <div className="form-group">
-                  <label htmlFor="duration-years">
-                    How many years to complete?
-                  </label>
+                  <label>Academic Start Date</label>
+
                   <div className="input-wrapper">
                     <span className="input-icon">📅</span>
+
+                    <select
+                      name="startMonth"
+                      value={registerData.startMonth}
+                      onChange={handleRegisterChange}
+                    >
+                      <option value="">Select month (Optional)</option>
+                      {monthOptions.map((month) => (
+                        <option key={month.value} value={month.value}>
+                          {month.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="input-wrapper">
+                    <span className="input-icon">📆</span>
                     <input
-                      id="duration-years"
                       type="number"
-                      name="durationYears"
-                      placeholder="Enter study duration in years"
-                      min="1"
-                      max="10"
-                      step="1"
-                      value={registerData.durationYears}
+                      name="startYear"
+                      placeholder="Start year (e.g. 2024)"
+                      min="2000"
+                      max="2100"
+                      value={registerData.startYear}
                       onChange={handleRegisterChange}
                       required
                     />
                   </div>
                 </div>
 
+                {/* FINAL / EXPECTED GRADUATION DATE */}
+                <div className="form-group">
+                  <label>Final / Expected Graduation Date</label>
 
+                  <div className="input-wrapper">
+                    <span className="input-icon">🎓</span>
+
+                    <select
+                      name="finalMonth"
+                      value={registerData.finalMonth}
+                      onChange={handleRegisterChange}
+                    >
+                      <option value="">Select month (Optional)</option>
+                      {monthOptions.map((month) => (
+                        <option key={month.value} value={month.value}>
+                          {month.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="input-wrapper">
+                    <span className="input-icon">📆</span>
+                    <input
+                      type="number"
+                      name="finalYear"
+                      placeholder="Final year (e.g. 2028)"
+                      min="2000"
+                      max="2100"
+                      value={registerData.finalYear}
+                      onChange={handleRegisterChange}
+                      required
+                    />
+                  </div>
+                </div>
+
+                {/* AUTOMATIC DURATION */}
+                <div className="form-group">
+                  <label>Calculated Programme Duration</label>
+
+                  <div className="input-wrapper">
+                    <span className="input-icon">⏳</span>
+
+                    <input
+                      type="text"
+                      value={
+                        calculatedDurationMonths > 0
+                          ? formattedDuration
+                          : "Select start and final dates"
+                      }
+                      readOnly
+                    />
+                  </div>
+
+                  <div className="duration-unit-switch">
+                    <button
+                      type="button"
+                      className={
+                        registerData.durationUnit === "years" ? "active" : ""
+                      }
+                      onClick={() =>
+                        setRegisterData((prev) => ({
+                          ...prev,
+                          durationUnit: "years",
+                        }))
+                      }
+                    >
+                      Years
+                    </button>
+
+                    <button
+                      type="button"
+                      className={
+                        registerData.durationUnit === "months" ? "active" : ""
+                      }
+                      onClick={() =>
+                        setRegisterData((prev) => ({
+                          ...prev,
+                          durationUnit: "months",
+                        }))
+                      }
+                    >
+                      Months
+                    </button>
+                  </div>
+
+                  <small className="form-hint">
+                    Duration is calculated automatically from your selected dates.
+                    Switch between years and months to change the display.
+                  </small>
+                </div>
                 {/* NUMBER OF SEMESTERS - OPTIONAL */}
 
                 <div className="form-group">

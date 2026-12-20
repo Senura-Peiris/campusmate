@@ -1016,6 +1016,149 @@ function HomePage() {
   ]);
 
 
+  const subjectDistribution = useMemo(() => {
+    // Read registered academic years.
+    const startYear = Number(student?.startYear || 0);
+
+    const graduationYear = Number(student?.finalYear || 0);
+    const semesters = semesterAnalytics.semesterData.map((semester) => {
+      const semesterNumber = Number(
+        String(semester.id).match(/semester-(\d+)/)?.[1] || 0
+      );
+
+      // Get completed results for this semester.
+      const results = semester.subjects
+        .map(subject =>
+          allResults.find(
+            result =>
+              result.programmeSubjectId === subject.id &&
+              result.semesterId === semester.id
+          )
+        )
+        .filter(Boolean);
+
+      const credits = results.reduce(
+        (sum, result) =>
+          sum + Math.max(0, Number(result.creditHours || 0)),
+        0
+      );
+
+      const gradePoints = results.reduce(
+        (sum, result) =>
+          sum +
+          Number(result.gpaValue || 0) *
+          Number(result.creditHours || 0),
+        0
+      );
+
+      return {
+        ...semester,
+        semesterNumber,
+        completedCredits: credits,
+        gradePoints,
+        semesterGpa: credits > 0 ? gradePoints / credits : null,
+      };
+    });
+
+    const totalGradePoints = semesters.reduce(
+      (sum, semester) => sum + semester.gradePoints,
+      0
+    );
+
+    const completedSemesters = semesters.filter(
+      semester => semester.completedCredits > 0
+    );
+
+    const populatedSemesters = semesters.filter(
+      semester => semester.subjectCount > 0
+    );
+
+    const highestSubjects = populatedSemesters.length
+      ? Math.max(...populatedSemesters.map(s => s.subjectCount))
+      : 0;
+
+    const lowestSubjects = populatedSemesters.length
+      ? Math.min(...populatedSemesters.map(s => s.subjectCount))
+      : 0;
+
+    const mostSubjects = populatedSemesters.filter(
+      s => s.subjectCount === highestSubjects
+    );
+
+    const leastSubjects = populatedSemesters.filter(
+      s => s.subjectCount === lowestSubjects
+    );
+
+    const highestGpaSemester = [...completedSemesters].sort(
+      (a, b) => b.semesterGpa - a.semesterGpa
+    )[0] || null;
+
+    const highestContributionSemester = [...semestersWithContribution]
+      .filter(semester => semester.completedCredits > 0)
+      .sort((a, b) => b.gpaContribution - a.gpaContribution)[0] || null;
+
+    const semestersWithContribution = semesters.map(semester => ({
+      ...semester,
+      gpaContribution: totalGradePoints > 0
+        ? (semester.gradePoints / totalGradePoints) * 100
+        : 0,
+    }));
+
+    // Two semesters represent one academic year.
+    const duration = startYear && graduationYear >= startYear
+      ? (graduationYear - startYear + 1) * 2
+      : 0;
+
+    const totalSemesters = Math.max(
+      semesters.length,
+      Number(student?.numberOfSemesters || 0),
+      duration
+    );
+
+    const academicYears = Array.from(
+      { length: Math.ceil(totalSemesters / 2) },
+      (_, index) => {
+        const firstSemester = index * 2 + 1;
+
+        const yearSemesters = semestersWithContribution.filter(
+          semester =>
+            semester.semesterNumber === firstSemester ||
+            semester.semesterNumber === firstSemester + 1
+        );
+
+        return {
+          year: index + 1,
+          calendarYear: startYear ? startYear + index : null,
+          semesters: yearSemesters,
+          subjectCount: yearSemesters.reduce(
+            (sum, semester) => sum + semester.subjectCount,
+            0
+          ),
+        };
+      }
+    );
+
+    return {
+      semesters: semestersWithContribution,
+      academicYears,
+      startYear,
+      graduationYear,
+      mostSubjects,
+      leastSubjects,
+      highestGpaSemester,
+      highestContributionSemester,
+      totalSubjects: programmeSubjects.length,
+    };
+
+  }, [
+    student,
+    semesterAnalytics,
+    allResults,
+    programmeSubjects
+  ]);
+
+
+
   // =====================================
   // CREDIT-WEIGHTED CUMULATIVE GPA
   // =====================================
@@ -4946,6 +5089,416 @@ function HomePage() {
           </div>
         </section>
 
+        {/* ==========================================
+    SUBJECT DISTRIBUTION
+========================================== */}
+
+        <section
+          className="cm-panel cm-section-panel cm-subject-distribution"
+          id="subject-distribution"
+        >
+
+          <div className="cm-panel-heading">
+            <div>
+              <h3>Subject Distribution</h3>
+              <p>
+                Analyse your subjects, semester workload
+                and GPA contribution across academic years.
+              </p>
+            </div>
+          </div>
+
+          {/* SUMMARY CARDS */}
+
+          <div className="cm-distribution-summary">
+
+            <div className="cm-distribution-card">
+              <span>📚</span>
+              <h3>{subjectDistribution.totalSubjects}</h3>
+              <p>Total Subjects</p>
+            </div>
+
+            <div className="cm-distribution-card">
+              <span>🏆</span>
+              <h3>
+                {subjectDistribution.mostSubjects.length
+                  ? subjectDistribution.mostSubjects
+                    .map(s => s.semesterName).join(", ")
+                  : "—"}
+              </h3>
+              <p>Most Subjects</p>
+            </div>
+
+            <div className="cm-distribution-card">
+              <span>📉</span>
+              <h3>
+                {subjectDistribution.leastSubjects.length
+                  ? subjectDistribution.leastSubjects
+                    .map(s => s.semesterName).join(", ")
+                  : "—"}
+              </h3>
+              <p>Least Subjects</p>
+            </div>
+
+            <div className="cm-distribution-card">
+              <span>🎓</span>
+              <h3>
+                {subjectDistribution.highestGpaSemester
+                  ? subjectDistribution.highestGpaSemester.semesterGpa.toFixed(2)
+                  : "—"}
+              </h3>
+              <p>Highest Semester GPA</p>
+            </div>
+
+          </div>
+
+
+          {/* PIE CHART */}
+
+          <div className="cm-distribution-grid">
+
+            <div className="cm-distribution-panel">
+
+              <h3>Subject Distribution by Semester</h3>
+
+              <p>Percentage of subjects in each semester.</p>
+
+              {subjectDistribution.totalSubjects > 0 ? (
+
+                <div className="cm-distribution-pie-layout">
+
+                  <div
+                    className="cm-distribution-pie"
+                    style={{
+                      background: `conic-gradient(${subjectDistribution.semesters
+                        .filter(s => s.subjectCount > 0)
+                        .reduce((acc, semester, index, list) => {
+
+                          const colors = [
+                            "#6366f1",
+                            "#06b6d4",
+                            "#10b981",
+                            "#f59e0b",
+                            "#ec4899",
+                            "#8b5cf6",
+                            "#ef4444",
+                            "#14b8a6"
+                          ];
+
+                          const previous = list
+                            .slice(0, index)
+                            .reduce((sum, s) => sum + s.subjectCount, 0);
+
+                          const start =
+                            previous / subjectDistribution.totalSubjects * 100;
+
+                          const end =
+                            (previous + semester.subjectCount) /
+                            subjectDistribution.totalSubjects * 100;
+
+                          acc.push(
+                            `${colors[index % colors.length]} ${start}% ${end}%`
+                          );
+
+                          return acc;
+
+                        }, [])
+                        .join(", ")
+                        })`
+                    }}
+                  >
+                    <div>
+                      <strong>
+                        {subjectDistribution.totalSubjects}
+                      </strong>
+                      <span>Subjects</span>
+                    </div>
+                  </div>
+
+                  <div className="cm-distribution-legend">
+
+                    {subjectDistribution.semesters
+                      .filter(s => s.subjectCount > 0)
+                      .map((semester, index) => {
+
+                        const colors = [
+                          "#6366f1",
+                          "#06b6d4",
+                          "#10b981",
+                          "#f59e0b",
+                          "#ec4899",
+                          "#8b5cf6",
+                          "#ef4444",
+                          "#14b8a6"
+                        ];
+
+                        return (
+                          <div key={semester.id}>
+
+                            <span
+                              className="cm-distribution-dot"
+                              style={{
+                                background:
+                                  colors[index % colors.length]
+                              }}
+                            />
+
+                            <span>{semester.semesterName}</span>
+
+                            <strong>
+                              {semester.subjectCount} subjects
+                            </strong>
+
+                          </div>
+                        );
+                      })}
+
+                  </div>
+
+                </div>
+
+              ) : (
+                <p className="cm-empty">
+                  No programme subjects registered yet.
+                </p>
+              )}
+
+            </div>
+
+
+            {/* BAR CHART */}
+
+            <div className="cm-distribution-panel">
+
+              <h3>Semester Subject Comparison</h3>
+
+              <p>Compare the number of subjects per semester.</p>
+
+              <div className="cm-distribution-bars">
+
+                {subjectDistribution.semesters.map(semester => {
+
+                  const maximum = Math.max(
+                    1,
+                    ...subjectDistribution.semesters.map(
+                      s => s.subjectCount
+                    )
+                  );
+
+                  return (
+
+                    <div
+                      className="cm-distribution-bar-row"
+                      key={semester.id}
+                    >
+
+                      <span>{semester.semesterName}</span>
+
+                      <div className="cm-distribution-bar-track">
+
+                        <div
+                          className="cm-distribution-bar-fill"
+                          style={{
+                            width: `${semester.subjectCount / maximum * 100
+                              }%`
+                          }}
+                        />
+
+                      </div>
+
+                      <strong>{semester.subjectCount}</strong>
+
+                    </div>
+
+                  );
+                })}
+
+              </div>
+
+            </div>
+
+          </div>
+
+
+          {/* GPA CONTRIBUTION */}
+
+          <div className="cm-distribution-panel">
+
+            <h3>Semester GPA Contribution</h3>
+
+            <p>
+              Compare achieved semester GPA and each semester's
+              share of the total credit-weighted grade points.
+            </p>
+
+            {subjectDistribution.semesters.some(
+              s => s.completedCredits > 0
+            ) ? (
+
+              <div className="cm-distribution-bars">
+
+                {subjectDistribution.semesters.map(semester => (
+
+                  <div
+                    className="cm-distribution-bar-row"
+                    key={`gpa-${semester.id}`}
+                  >
+
+                    <span>{semester.semesterName}</span>
+
+                    <div className="cm-distribution-bar-track">
+
+                      <div
+                        className="cm-distribution-bar-fill cm-gpa-bar"
+                        style={{
+                          width: `${semester.gpaContribution}%`
+                        }}
+                      />
+
+                    </div>
+
+                    <strong>
+                      {semester.semesterGpa === null
+                        ? "—"
+                        : semester.semesterGpa.toFixed(2)}
+                    </strong>
+
+                  </div>
+
+                ))}
+
+              </div>
+
+            ) : (
+
+              <p className="cm-empty">
+                Enter examination results to view GPA contribution.
+              </p>
+
+            )}
+
+            <div className="cm-distribution-insight">
+
+              💡
+
+              <p>
+
+                {subjectDistribution.highestGpaSemester && (
+                  <>
+                    Highest GPA:
+                    <strong>
+                      {" "}{subjectDistribution.highestGpaSemester.semesterName}
+                    </strong>
+                    {" "}(
+                    {subjectDistribution.highestGpaSemester.semesterGpa.toFixed(2)}).
+                  </>
+                )}
+
+                {subjectDistribution.highestContributionSemester && (
+                  <>
+                    {" "}Highest weighted grade-point contribution:
+                    <strong>
+                      {" "}
+                      {subjectDistribution.highestContributionSemester.semesterName}
+                    </strong>
+                    {" "}(
+                    {subjectDistribution.highestContributionSemester.gpaContribution.toFixed(1)}%).
+                  </>
+                )}
+
+              </p>
+
+            </div>
+
+            <small className="cm-distribution-note">
+              GPA contribution is calculated using achieved GPA points
+              multiplied by credit hours. It is not an additional GPA bonus.
+            </small>
+
+          </div>
+
+
+          {/* YEAR-WISE DISTRIBUTION */}
+
+          <div className="cm-distribution-panel">
+
+            <h3>Year-wise Subject Distribution</h3>
+
+            <p>
+              Two semesters are grouped together to represent one academic year.
+            </p>
+
+            <div className="cm-distribution-summary">
+
+              <div className="cm-distribution-card">
+                <span>📅</span>
+                <h3>
+                  {subjectDistribution.startYear || "—"}
+                </h3>
+                <p>Starting Year</p>
+              </div>
+
+              <div className="cm-distribution-card">
+                <span>🎓</span>
+                <h3>
+                  {subjectDistribution.graduationYear || "—"}
+                </h3>
+                <p>Graduation Year</p>
+              </div>
+
+            </div>
+
+            <div className="cm-distribution-years">
+
+              {subjectDistribution.academicYears.map(year => (
+
+                <div
+                  className="cm-distribution-year"
+                  key={year.year}
+                >
+
+                  <div className="cm-distribution-year-heading">
+
+                    <h4>
+                      Year {year.year}
+                      {year.calendarYear
+                        ? ` (${year.calendarYear})`
+                        : ""}
+                    </h4>
+
+                    <span>
+                      {year.subjectCount} Subjects
+                    </span>
+
+                  </div>
+
+                  <div className="cm-distribution-year-semesters">
+
+                    {year.semesters.map(semester => (
+
+                      <div key={semester.id}>
+
+                        <strong>{semester.semesterName}</strong>
+
+                        <span>
+                          {semester.subjectCount} Subjects
+                        </span>
+
+                      </div>
+
+                    ))}
+
+                  </div>
+
+                </div>
+
+              ))}
+
+            </div>
+
+          </div>
+
+        </section>
         {/* =====================================
     MODULE MANAGEMENT
 ===================================== */}
@@ -4991,7 +5544,7 @@ function HomePage() {
               <div className="cm-analytics-card">
                 <span className="cm-analytics-icon">⚖️</span>
                 <div>
-                  <h3>{semesterAnalytics.totalCredits.toFixed(1)}</h3>
+                  <h3>{Number(semesterAnalytics?.totalCredits ?? 0).toFixed(1)}</h3>
                   <p>Total Credit Hours</p>
                 </div>
               </div>
