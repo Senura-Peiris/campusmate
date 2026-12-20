@@ -354,7 +354,11 @@ function LoginRegisterPage() {
       );
 
       newlyCreatedUser = userCredential.user;
-      
+      // Send verification email immediately after account creation
+      await sendEmailVerification(newlyCreatedUser);
+
+      console.log("Verification email request sent successfully.");
+
       // Save complete student information in Firestore.
       await setDoc(doc(db, "users", newlyCreatedUser.uid), {
         uid: newlyCreatedUser.uid,

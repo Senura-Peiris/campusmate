@@ -1914,3 +1914,259 @@
 .duration-unit-switch button:hover {
     opacity: 0.85;
 }
+
+/* ==========================================
+   MOBILE SCROLLBAR & POSITION FIX
+========================================== */
+
+@media screen and (max-width: 680px) {
+
+    /* Hide scrollbar but keep scrolling enabled */
+    html,
+    body {
+        width: 100%;
+        overflow-x: hidden;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+    }
+
+    html::-webkit-scrollbar,
+    body::-webkit-scrollbar {
+        display: none;
+        width: 0;
+        height: 0;
+    }
+
+    /* Main authentication page */
+    .auth-page {
+        width: 100%;
+        min-height: 100vh;
+        min-height: 100svh;
+        height: auto;
+
+        padding: 12px;
+
+        display: block;
+
+        overflow-x: hidden;
+        overflow-y: auto;
+
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+    }
+
+    .auth-page::-webkit-scrollbar {
+        display: none;
+        width: 0;
+        height: 0;
+    }
+
+    /* Keep authentication container stable */
+    .auth-container {
+        width: 100%;
+        max-width: 480px;
+
+        min-height: unset;
+        height: auto;
+
+        margin: 0 auto;
+
+        display: flex;
+        flex-direction: column;
+
+        transform: none;
+        animation: none !important;
+    }
+
+    /* Prevent vertical movement on mobile */
+    .auth-form-wrapper {
+        animation: none !important;
+        transform: none;
+    }
+
+    /* Keep form section in a stable position */
+    .auth-form-section {
+        width: 100%;
+        min-height: unset;
+        height: auto;
+
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-start;
+        align-items: center;
+
+        padding: 0 25px 25px;
+    }
+
+    /* Prevent unnecessary layout movement */
+    .auth-theme-row {
+        flex-shrink: 0;
+    }
+
+    .auth-heading {
+        margin-top: 0;
+    }
+}
+
+/* Small mobile devices */
+@media screen and (max-width: 420px) {
+
+    .auth-page {
+        padding: 8px;
+    }
+
+    .auth-container {
+        margin-top: 0;
+    }
+
+    .auth-form-section {
+        padding: 0 19px 22px;
+    }
+}
+
+@media (max-width: 768px) {
+
+    html,
+    body {
+        scroll-behavior: auto !important;
+        scroll-snap-type: none !important;
+        overflow-x: hidden !important;
+        overscroll-behavior-y: auto;
+    }
+
+    .auth-page {
+        height: auto !important;
+        min-height: 100vh;
+        min-height: 100svh;
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+        scroll-behavior: auto !important;
+        scroll-snap-type: none !important;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .auth-container,
+    .auth-form-wrapper {
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
+    }
+
+    .auth-form-section {
+        height: auto !important;
+        overflow: visible !important;
+    }
+}
+
+/* ==========================================
+   MOBILE PAGE SCROLLING & HIDDEN SCROLLBAR
+========================================== */
+
+@media screen and (max-width: 680px) {
+
+    /* Hide scrollbar without disabling scrolling */
+    html,
+    body {
+        width: 100%;
+        min-height: 100%;
+        margin: 0;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+    }
+
+    html::-webkit-scrollbar,
+    body::-webkit-scrollbar {
+        display: none;
+        width: 0;
+        height: 0;
+    }
+
+    /* Use normal browser-page scrolling */
+    .auth-page {
+        display: block;
+        width: 100%;
+        min-height: 100vh;
+        min-height: 100svh;
+        height: auto;
+
+        padding: 12px;
+
+        overflow: visible !important;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+    }
+
+    /* Keep the registration card in normal document flow */
+    .auth-container {
+        width: 100%;
+        max-width: 480px;
+        min-height: unset;
+        height: auto;
+
+        margin: 0 auto;
+
+        display: flex;
+        flex-direction: column;
+
+        transform: none !important;
+        animation: none !important;
+    }
+
+    /* Prevent form entrance animation from moving the content */
+    .auth-form-wrapper {
+        animation: none !important;
+        transform: none !important;
+        transition: none !important;
+    }
+
+    /* Let the form expand naturally */
+    .auth-form-section {
+        width: 100%;
+        min-height: unset;
+        height: auto;
+
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-start;
+        align-items: center;
+
+        padding: 0 25px 25px;
+
+        overflow: visible !important;
+    }
+
+    .auth-theme-row {
+        flex-shrink: 0;
+    }
+
+    /* Prevent horizontal scrolling without creating a vertical
+       scrolling container */
+    .auth-page {
+        overflow-x: clip;
+        overflow-y: visible !important;
+    }
+
+    /* Normal scrolling without smooth-scroll delays */
+    html,
+    body {
+        scroll-behavior: auto !important;
+        scroll-snap-type: none !important;
+        overscroll-behavior-y: auto;
+    }
+}
+
+/* Small mobile screens */
+@media screen and (max-width: 420px) {
+
+    .auth-page {
+        padding: 8px;
+    }
+
+    .auth-container {
+        margin: 0 auto;
+    }
+
+    .auth-form-section {
+        padding: 0 19px 22px;
+    }
+}
