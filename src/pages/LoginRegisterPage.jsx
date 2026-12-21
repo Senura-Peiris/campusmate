@@ -8,22 +8,16 @@ import {
   browserLocalPersistence,
   browserSessionPersistence,
   createUserWithEmailAndPassword,
-  sendEmailVerification,
   setPersistence,
   signInWithEmailAndPassword,
-  signOut,
-  reload,
 } from "firebase/auth";
-
 
 import {
   doc,
   setDoc,
   getDoc,
-  updateDoc,
   serverTimestamp,
 } from "firebase/firestore";
-
 
 function LoginRegisterPage() {
   const [isLogin, setIsLogin] = useState(true);
@@ -113,6 +107,8 @@ function LoginRegisterPage() {
       ? `${calculatedDurationMonths} months`
       : `${Number(calculatedDurationYears.toFixed(2))} years`;
 
+
+
   const handleLoginChange = (e) => {
     const { name, value, checked, type } = e.target;
 
@@ -121,7 +117,6 @@ function LoginRegisterPage() {
       [name]: type === "checkbox" ? checked : value,
     }));
 
-    // Clear previous login error
     setErrorMessage("");
   };
 
@@ -135,6 +130,101 @@ function LoginRegisterPage() {
   };
 
 
+  const handleResendVerification = async () => {
+    if (isResendingEmail) return;
+
+    const email = (resendEmail || loginData.email).trim();
+    const password = loginData.password;
+
+    if (!email || !password) {
+      setErrorType("verification");
+      setErrorMessage(
+        "Please enter your registered email and password to resend the verification email."
+      );
+      return;
+    }
+
+    setIsResendingEmail(true);
+    setErrorMessage("");
+    setSuccessMessage("");
+
+    try {
+      // Temporarily authenticate the unverified account.
+      const credential = await signInWithEmailAndPassword(
+        auth,
+        email,
+        password
+      );
+
+      const user = credential.user;
+
+      await reload(user);
+
+      if (user.emailVerified) {
+        await signOut(auth);
+
+        setSuccessType("register");
+        setSuccessMessage(
+          "Your email is already verified! You can now sign in."
+        );
+        return;
+      }
+
+      // Request another verification email.
+      await sendEmailVerification(user);
+
+      await signOut(auth);
+
+      setSuccessType("register");
+      setSuccessMessage(
+        `A new verification email has been sent to ${email}. Please check your inbox and spam folder.`
+      );
+
+    } catch (error) {
+      console.error("Resend verification error:", error);
+
+      if (
+        error.code === "auth/invalid-credential" ||
+        error.code === "auth/wrong-password"
+      ) {
+        setErrorType("invalid");
+        setErrorMessage(
+          "Incorrect email or password. Please check your login details."
+        );
+
+      } else if (error.code === "auth/too-many-requests") {
+        setErrorType("warning");
+        setErrorMessage(
+          "Too many requests. Please wait before requesting another verification email."
+        );
+
+      } else if (error.code === "auth/network-request-failed") {
+        setErrorType("warning");
+        setErrorMessage(
+          "Network connection failed. Please check your internet connection."
+        );
+
+      } else {
+        setErrorType("verification");
+        setErrorMessage(
+          "Unable to send the verification email. Please try again later."
+        );
+      }
+
+      // Ensure a temporarily authenticated user is signed out.
+      if (auth.currentUser) {
+        try {
+          await signOut(auth);
+        } catch (signOutError) {
+          console.error("Sign-out error:", signOutError);
+        }
+      }
+
+    } finally {
+      setIsResendingEmail(false);
+    }
+  };
+
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -142,7 +232,6 @@ function LoginRegisterPage() {
     if (isSubmitting) return;
 
     setIsSubmitting(true);
-
     setErrorMessage("");
     setSuccessMessage("");
 
@@ -164,62 +253,28 @@ function LoginRegisterPage() {
 
       const user = userCredential.user;
 
-      // Refresh email verification status
-      await reload(user);
-
-      if (!user.emailVerified) {
-        try {
-          await sendEmailVerification(user);
-        } catch (emailError) {
-          console.error(emailError);
-        }
-
-        await signOut(auth);
-
-        setErrorType("verification");
-        setErrorMessage(
-          "Your email address is not verified. Please check your inbox and verify your email before logging in."
-        );
-
-        return;
-      }
-
-      // Refresh Firebase authentication token
-      await user.getIdToken(true);
-
-      // Retrieve student profile from Firestore
+      // Get student profile from Firestore
       const studentRef = doc(db, "users", user.uid);
       const studentSnapshot = await getDoc(studentRef);
 
       if (!studentSnapshot.exists()) {
-        await signOut(auth);
-
         setErrorType("not-found");
         setErrorMessage(
           "Student profile not found. Please contact the administrator."
         );
-
         return;
       }
 
-      // Update email verification information
-      await updateDoc(studentRef, {
-        emailVerified: true,
-        emailVerifiedAt: serverTimestamp(),
-      });
-
-      // Login successful notification
-      setErrorMessage("");
+      // Login successful
       setSuccessType("login");
-
       setSuccessMessage(
         "Login Successfully! Welcome back to CampusMate."
       );
 
-      // Redirect after 2 seconds
+      // Navigate to dashboard
       setTimeout(() => {
         navigate("/home", { replace: true });
-      }, 2000);
+      }, 1000);
 
     } catch (error) {
       console.error("Login error:", error);
@@ -228,7 +283,6 @@ function LoginRegisterPage() {
 
       if (error.code === "auth/user-not-found") {
         setErrorType("not-found");
-
         setErrorMessage(
           "No CampusMate account was found with this email address. Please register first."
         );
@@ -238,38 +292,29 @@ function LoginRegisterPage() {
         error.code === "auth/wrong-password"
       ) {
         setErrorType("invalid");
-
         setErrorMessage(
-          "Incorrect email address or password. Please check your credentials and try again."
+          "Incorrect email address or password. Please try again."
         );
 
       } else if (error.code === "auth/invalid-email") {
         setErrorType("invalid");
-
-        setErrorMessage(
-          "Please enter a valid email address."
-        );
+        setErrorMessage("Please enter a valid email address.");
 
       } else if (error.code === "auth/too-many-requests") {
         setErrorType("warning");
-
         setErrorMessage(
           "Too many unsuccessful login attempts. Please try again later."
         );
 
       } else if (error.code === "auth/network-request-failed") {
         setErrorType("warning");
-
         setErrorMessage(
           "Network connection failed. Please check your internet connection."
         );
 
       } else {
         setErrorType("invalid");
-
-        setErrorMessage(
-          "Unable to log in. Please try again."
-        );
+        setErrorMessage("Unable to log in. Please try again.");
       }
 
     } finally {
@@ -285,11 +330,15 @@ function LoginRegisterPage() {
     const fullName = registerData.fullName.trim();
     const email = registerData.email.trim();
 
-    if (!fullName || !registerData.university.trim() ||
+    // Validate required information
+    if (
+      !fullName ||
+      !registerData.university.trim() ||
       !registerData.studentId.trim() ||
       !registerData.courseCategory ||
       !registerData.programmeName.trim() ||
-      !registerData.studentAim) {
+      !registerData.studentAim
+    ) {
       alert("Please complete all required student information.");
       return;
     }
@@ -302,6 +351,7 @@ function LoginRegisterPage() {
       return;
     }
 
+    // Validate academic duration
     if (
       !registerData.startYear ||
       !registerData.finalYear ||
@@ -318,7 +368,7 @@ function LoginRegisterPage() {
       return;
     }
 
-    // Validate number of semesters (optional)
+    // Validate semesters
     if (registerData.numberOfSemesters !== "") {
       const semesterCount = Number(registerData.numberOfSemesters);
 
@@ -332,6 +382,7 @@ function LoginRegisterPage() {
       }
     }
 
+    // Validate password
     if (registerData.password.length < 8) {
       alert("Your password must contain at least 8 characters.");
       return;
@@ -343,36 +394,25 @@ function LoginRegisterPage() {
     }
 
     setIsSubmitting(true);
-
-    let newlyCreatedUser = null;
+    setErrorMessage("");
+    setSuccessMessage("");
 
     try {
+      // 1. Create Firebase Authentication account
       const userCredential = await createUserWithEmailAndPassword(
         auth,
         email,
         registerData.password
       );
 
-      newlyCreatedUser = userCredential.user;
+      const user = userCredential.user;
 
-      let verificationEmailSent = false;
-
-      // Request verification email only once
-      try {
-        await sendEmailVerification(newlyCreatedUser);
-        verificationEmailSent = true;
-
-        console.log("Verification email request sent successfully.");
-      } catch (emailError) {
-        console.error("Verification email error:", emailError);
-      }
-
-      // Save complete student information in Firestore
-      await setDoc(doc(db, "users", newlyCreatedUser.uid), {
-        uid: newlyCreatedUser.uid,
+      // 2. Save student information in Firestore
+      await setDoc(doc(db, "users", user.uid), {
+        uid: user.uid,
 
         fullName,
-        email: newlyCreatedUser.email,
+        email: user.email,
 
         university: registerData.university.trim(),
         studentId: registerData.studentId.trim(),
@@ -380,17 +420,23 @@ function LoginRegisterPage() {
         programmeName: registerData.programmeName.trim(),
 
         startYear: Number(registerData.startYear),
+
         startMonth: registerData.startMonth
           ? Number(registerData.startMonth)
           : null,
 
         finalYear: Number(registerData.finalYear),
+
         finalMonth: registerData.finalMonth
           ? Number(registerData.finalMonth)
           : null,
 
         durationMonths: calculatedDurationMonths,
-        durationYears: Number(calculatedDurationYears.toFixed(2)),
+
+        durationYears: Number(
+          calculatedDurationYears.toFixed(2)
+        ),
+
         durationUnit: registerData.durationUnit,
 
         numberOfSemesters:
@@ -404,82 +450,38 @@ function LoginRegisterPage() {
             : registerData.studentAim,
 
         role: "student",
-        emailVerified: false,
+
         createdAt: serverTimestamp(),
       });
 
-      // Sign out after registration
-      await signOut(auth);
+      // 3. Firebase user is already authenticated.
+      // No email verification and no sign out required.
 
-      // Clear registration form.
-      setRegisterData({
-        fullName: "",
-        email: "",
-        university: "",
-        studentId: "",
-        courseCategory: "",
-        programmeName: "",
-        startYear: "",
-        startMonth: "",
-        finalYear: "",
-        finalMonth: "",
-        durationUnit: "years",
-        numberOfSemesters: "",
-        studentAim: "",
-        otherAim: "",
-        password: "",
-        confirmPassword: "",
-      });
-
-      // Automatically populate login email.
-      setLoginData((prev) => ({
-        ...prev,
-        email,
-        password: "",
-      }));
-
-      // Automatically switch to login.
-      setIsLogin(true);
-      setShowPassword(false);
-      setShowConfirmPassword(false);
-
-      // Show success notification at the top.
-      // Show registration success notification
+      // 4. Show success notification
       setSuccessType("register");
-
       setSuccessMessage(
-        `Registered Successfully! Your CampusMate account has been created. A verification email has been sent to ${email}. Please verify your email before logging in.`
+        "Your CampusMate account has been created successfully! Welcome to CampusMate."
       );
-      // Hide notification after 6 seconds.
-      window.setTimeout(() => {
-        setSuccessMessage("");
-      }, 6000);
+
+      // 5. Automatically redirect to student dashboard
+      setTimeout(() => {
+        navigate("/home", { replace: true });
+      }, 1000);
 
     } catch (error) {
       console.error("Registration error:", error);
 
-      if (
-        newlyCreatedUser &&
-        auth.currentUser &&
-        auth.currentUser.uid === newlyCreatedUser.uid
-      ) {
-        try {
-          await signOut(auth);
-        } catch (signOutError) {
-          console.error("Sign-out error:", signOutError);
-        }
-      }
-
       if (error.code === "auth/email-already-in-use") {
         alert("This email already has a CampusMate account.");
+
       } else if (error.code === "auth/weak-password") {
         alert("Please use a stronger password.");
+
       } else if (error.code === "auth/invalid-email") {
         alert("Please enter a valid email address.");
+
       } else {
-        alert(
-          `Registration failed: ${error.message}`
-        );
+        alert(`Registration failed: ${error.message}`);
       }
 
     } finally {
@@ -567,14 +569,13 @@ function LoginRegisterPage() {
             <strong>
               {errorType === "not-found"
                 ? "User Not Found"
-                : errorType === "verification"
-                  ? "Email Not Verified"
-                  : errorType === "warning"
-                    ? "Login Warning"
-                    : "Login Failed"}
+                : errorType === "warning"
+                  ? "Login Warning"
+                  : "Login Failed"}
             </strong>
 
             <p>{errorMessage}</p>
+
           </div>
 
           <button
