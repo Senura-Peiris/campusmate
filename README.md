@@ -27,4 +27,4 @@ Enter semester results manually or import an examination-results PDF and review 
 Add lecture materials to subjects, then open Improve Myself to view improvement details, create personal notes, and generate downloadable summaries.
 Use the dashboard and Achievements page to follow progress; use Profile for account and display settings.
 The main routes are /, /login-register, /home, /profile, /achievements, /improve-myself, and /forgot-password, configured in App.jsx.
-<img src="https://github.com/Senura-Peiris/campusmate/blob/main/Screenshot%202026-12-26%20203236.png" style="width:500px; height: 500px;">
+<img src="https://github.com/Senura-Peiris/campusmate/blob/main/Screenshot%202026-12-26%20203236.png" style="width:100%; height: 500px;">
