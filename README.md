@@ -29,3 +29,4 @@ Use the dashboard and Achievements page to follow progress; use Profile for acco
 The main routes are /, /login-register, /home, /profile, /achievements, /improve-myself, and /forgot-password, configured in App.jsx.
 <img src="https://github.com/Senura-Peiris/campusmate/blob/main/Screenshot%202026-12-26%20203236.png" style="width:100%; height: 500px;">
 <img src="https://github.com/Senura-Peiris/campusmate/blob/main/Screenshot%202026-12-26%20203258.png" style="width:100%; height:500px;">
+<img src="https://github.com/Senura-Peiris/campusmate/blob/main/Screenshot%202026-12-26%20203321.png" style="width:100%; height:500px;">
